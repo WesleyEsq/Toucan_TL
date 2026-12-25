@@ -101,7 +101,22 @@ Every translation engine implements a `TranslationProvider` trait that advertise
 
 ---
 
-## 7. Why Tauri v2 over Python/PySide6
+## 7. Adopted design patterns
+
+ToucanTL standardizes on eight idiomatic patterns chosen specifically for an async Rust + Tauri v2 desktop pipeline and cloud gateway (avoiding heavy OOP inheritance trees and unnecessary abstraction):
+
+1. **Hexagonal Architecture (Ports and Adapters):** `core/` owns pure domain traits (`CaptureBackend`, `OcrEngine`, `TranslationProvider`, `OverlayController`, `SecretStore`, `GlossaryRepository`, `Clock`) while OS APIs, ONNX Runtime, HTTP clients, and databases sit outside as swappable adapters.
+2. **Explicit State Machines (Algebraic `enum`s):** Model `SessionState` (`Idle`, `WaitingPermission`, `Watching`, `Snipping`, `Translating`, `Paused`, `Error(SessionError)`) and capture modes as typed enums carrying state-specific data so invalid combinations are impossible to represent.
+3. **Bounded Pipeline / Latest-Wins Channels:** Connect capture, OCR, and translation stages via bounded channels (`tokio::sync::watch` for newest-item overwrite semantics, bounded `mpsc` for commands) paired with `CancellationToken` for aborting superseded work.
+4. **Strategy + Capability Descriptor:** Interchangeable OCR and translation engines advertise declarative `Capabilities` structs (languages, context, vision, streaming, cancellation, usage unit) so callers never branch on vendor names.
+5. **Command / Unidirectional Event Flow (CQRS-lite at IPC):** The Web UI dispatches narrow typed commands to Rust (`StartWatch`, `TriggerSnip`, `ClearContext`), and Rust emits immutable state snapshots/events (`SessionUpdated`, `OverlayBlocksReady`) so all windows stay synchronized to one source of truth.
+6. **Domain Newtypes:** Wrap critical primitives in zero-cost types (`SessionId(u64)`, `SeqId(u64)`, `NormalizedRect` validated to `[0.0, 1.0]`, `LanguageCode`, and `CreditMicros(i64)` in Phase 2—never floats for credits or money).
+7. **Repository Pattern:** Encapsulate SQLite (desktop glossaries/profiles) and PostgreSQL (gateway accounts/credit ledger) behind small repository traits for clean migrations and in-memory test fakes.
+8. **Structured Builders:** Use a dedicated `PromptBuilder` to separate system rules, durable glossary facts, rolling dialogue, and untrusted OCR text, alongside fluent fixture builders in tests.
+
+---
+
+## 8. Why Tauri v2 over Python/PySide6
 
 - **Distribution for everyday Windows users:** Produces ~10–20 MB native installers (NSIS/MSI) using the system WebView2 runtime, avoiding 150 MB–2 GB Python/Qt/PaddlePaddle bundles and DLL conflicts.
 - **Direct native OS access:** Rust calls `Windows.Graphics.Capture`, `SetWindowDisplayAffinity`, Win32 overlay styles, `Windows.Media.Ocr`, and Linux `ashpd`/PipeWire directly with minimal memory overhead.

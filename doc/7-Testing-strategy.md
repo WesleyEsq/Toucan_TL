@@ -4,11 +4,27 @@ Status: planning. This document defines how the ToucanTL desktop client and futu
 
 ---
 
-## 1. Core principles
+## 1. Development testing workflow (Hybrid TDD)
 
-- **Fast, deterministic, offline default suite:** Automated unit, contract, and pipeline tests run with zero live network calls, zero real API keys, and zero OS display dependencies by programming against Rust traits (`CaptureBackend`, `OcrEngine`, `TranslationProvider`, `SecretStore`).
-- **Arrange-Act-Assert clarity:** Tests focus on domain invariants and failure paths rather than brittle assertions on exact LLM phrasing or internal implementation details.
+Testing is embedded into day-to-day development using a three-track Hybrid TDD workflow rather than applying rigid test-first rules to OS windowing or CSS pixels:
+
+1. **Strict TDD (Red → Green → Refactor) for `core/` and Gateway business logic:** Write failing unit tests first for frame diffing, coordinate normalization, text-stability debouncing, sequence/stale rejection, context deduplication, prompt framing, and Phase 2 credit ledger atomicity. Because `core/` has zero OS or network I/O, `cargo test` completes in under a second.
+2. **Contract tests alongside every Adapter:** Whenever adding a translation provider (`OpenAiCompat`, `Gemini`, `DeepSeek`, `ToucanGateway`) or `OcrEngine`, pair it with deterministic `wiremock` or fixture-based contract tests covering happy paths, streaming/cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
+3. **Spike → Lock → Checklist for OS Capture and UI Overlays:** Prototype OS-specific capture (PipeWire, `Windows.Graphics.Capture`), overlay window flags, and CSS bubble layouts directly on the real desktop first, then lock the adapter boundary with fake-backed integration tests and add a verification item to the manual OS checklist below.
+
+### Core testing principles
+
+- **Fast, deterministic, offline default suite:** Automated unit, contract, and pipeline tests run with zero live network calls, zero real API keys, and zero OS display dependencies by programming against Rust ports (`CaptureBackend`, `OcrEngine`, `TranslationProvider`, `SecretStore`, `Clock`).
+- **Deterministic async time:** Use an injected `Clock` trait and `tokio::time::pause()` so stability windows (`OCR-5`), rate limits, and timeouts execute in milliseconds without real `sleep()` flakiness.
+- **Arrange-Act-Assert with builders:** Use fluent fixture builders (`FrameBuilder`, `OcrBlockBuilder`, `RequestBuilder`) and assert domain invariants and failure paths rather than brittle exact LLM prose.
 - **No private user data in fixtures:** Test images and text fixtures are synthetic or openly licensed and scrubbed of personal data.
+
+### Definition of Done (per feature)
+
+- New `core/` and gateway logic is covered by deterministic offline tests (Arrange-Act-Assert, zero real sleeps).
+- Automated quality gates pass (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, frontend type-check/tests, and generated Rust ↔ TypeScript IPC types in sync).
+- Windows `#[cfg(target_os = "windows")]` targets compile cleanly in CI.
+- Affected documentation in `doc/` is updated if any contract, capability, or requirement changed.
 
 ---
 
