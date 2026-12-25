@@ -1,73 +1,59 @@
-# How to write code and docs here
+# Engineering and documentation guidelines
 
-If you are reading this, you are likely working on this codebase. These guidelines keep the code modular, consistent, and straightforward to maintain.
-
----
-
-## Commit frequently
-
-If you have changed more than a few files, stop and ask before committing and pushing your work to the `dev` branch. Commit titles should briefly describe what was done, starting with the verb in brackets (`[add]`, `[Mod]`, `[fix]`, or `[del]`), followed by the change.
+These guidelines keep the ToucanTL codebase, infrastructure configs, and documentation consistent, modular, and straightforward for both humans and coding agents to work in.
 
 ---
 
-## Commenting and internal docs
+## 1. Version control and commits
 
-Document public functions when their purpose, parameters, or return value are not already clear from well-chosen names and type hints. Write docstrings in plain English explaining what the function helps do, instead of repeating the signature or adding boilerplate to satisfy a check.
+Commit small, cohesive changes frequently. Commit titles start with an action tag in brackets (`[add]`, `[Mod]`, `[fix]`, or `[del]`), followed by a short description of what changed.
 
-Each Python module should start with a short module docstring describing its purpose. Only executable scripts need a shebang, and author or date headers are unnecessary because version control tracks them:
-
-```python
-"""One-line description of the purpose of this module."""
-
-# Imports and production code follow.
-```
-
-Avoid line comments (`#`) that break up readable code or repeat what the code already says. Use short side comments only when a line or expression has non-obvious behavior:
-
-```python
-# Useful: clarifies a non-obvious detail.
-capture_count = get_complicated_capture_count()  # Includes captures restored after reconnecting.
-
-# Redundant: repeats an already clear call.
-capture_count = get_capture_count()
-```
+Keep desktop client changes, cloud gateway changes, and infrastructure definitions cleanly separated in commits when practical. Never commit API keys, `.env` secrets, Terraform state files, or personal capture fixtures.
 
 ---
 
-## Keep Python files focused and small
+## 2. Rust backend guidelines (Tauri core and gateway)
 
-If a file grows past roughly 300 lines, check whether it has taken on too many responsibilities. Treat that length as a review signal rather than a rigid limit; keep a cohesive class or algorithm together instead of breaking it apart just to reduce a line count.
-
-Use object-oriented structure where encapsulation clarifies ownership, particularly around images, OCR, and translation providers. Prefer composition over inheritance for reuse, while avoiding unnecessary classes for small values or simple helpers. Abstractions should reduce coupling and clarify ownership rather than just hiding fields.
-
----
-
-## Dependencies
-
-Dependencies let us reuse proven OCR, translation, and capture libraries instead of maintaining our own. Pin and record the versions we support, check maintenance activity and licenses, and inspect native-library, model, and packaging requirements before adding a package. Updates should be deliberate and tested afterward.
+- **Separate pure core logic from OS and I/O adapters:** Pipeline gating, text stability, session sequencing, prompt assembly, context bounds, and usage calculation belong in pure modules that run with zero OS APIs or network calls.
+- **Isolate platform code behind traits:** Screen capture, overlay window controls, native OCR, global hotkeys, and credential storage sit behind Rust traits with platform implementations gated by `#[cfg(target_os = "windows")]` and `#[cfg(target_os = "linux")]`.
+- **Keep Tauri command handlers thin:** IPC commands validate input, invoke a service/session method, and map typed domain errors to serializable UI errors. Do not embed capture loops or HTTP retries inside command handlers.
+- **Handle errors explicitly:** Use structured error enums (`thiserror` in libraries/core, explicit user-facing error codes at the UI boundary). Avoid `.unwrap()` or `.expect()` in runtime paths where capture streams, OCR models, or network calls can fail.
+- **Manage concurrency intentionally:** Use bounded channels (`tokio::sync::mpsc` / `watch`) for frame and translation pipelines so slow OCR or network stalls never cause unbounded memory growth.
 
 ---
 
-## Helpers and UI components
+## 3. Frontend guidelines (TypeScript / Web UI)
 
-Extract helper functions when the same behavior appears in multiple places, without splitting clear control flow into excessive tiny wrappers. Keep initialization readable and close to the object it sets up; avoid moving setup code into `__init__.py` merely to shorten another file.
-
-In the UI layer, extract a `QWidget` component when it has an independent role or is genuinely reused. Use shared QSS stylesheets for common styling, and keep controller and pipeline logic outside the views.
+- **Keep the UI declarative and thin:** The frontend renders state snapshots and events emitted by the Rust core; it does not run translation ordering logic, store raw API keys in `localStorage`, or duplicate business rules.
+- **Use strict TypeScript types:** Share clear IPC payload contracts between Rust (`serde`) and TypeScript so UI and backend cannot silently drift.
+- **Keep components small and accessible:** Extract reusable UI components when they have an independent role (lens overlay, bounding-box layer, region selector, glossary editor). Maintain keyboard navigation, focus indicators, semantic ARIA roles, and clean layout reflow up to 200% zoom.
+- **Keep visual styling plain and legible:** Prefer flat, solid, high-contrast themes without decorative animations or heavy gradients, especially over live game footage.
 
 ---
 
-## Keeping external documentation readable
+## 4. Module sizing and commenting
 
-External documentation inside `doc/` helps both people and coding agents understand the system, so it needs to stay clear both when rendered and when read as raw markdown. Follow these habits when writing or updating docs:
+- **Treat ~300 lines as a review signal:** If a Rust file or TypeScript component grows past roughly 300 lines, check whether it has taken on multiple responsibilities. Keep cohesive state machines together rather than fragmenting code artificially.
+- **Document intent, not syntax:** Write doc comments (`///` in Rust, JSDoc in TypeScript) for public traits, commands, and non-obvious domain rules. Avoid comments that simply restate the code.
+- **Use short side comments only for subtle constraints:** For example, explaining a Win32 flag requirement, Wayland compositor quirk, or race-condition guard.
 
-1. **Keep the tone plain and direct:** Write straightforward, matter-of-fact technical prose where sentences connect cleanly from one point to the next. Avoid chatty filler on one hand, and stiff, repetitive disclaimers (*"this is an option, not a requirement"*) on the other.
+---
 
-2. **Avoid noisy formatting:** Do not scatter inline backticks on ordinary terms, overuse **bold** or *italics*, or rely on wide markdown tables that are hard to read in a plain text editor.
+## 5. Dependencies and infrastructure hygiene
 
-3. **Give structure breathing room:** Use short paragraphs alongside lists instead of cramming headings, prose, and lists together without blank lines.
+- **Vet dependencies before adding them:** Check maintenance health, license compatibility, binary size impact, and Windows + Linux cross-platform support before introducing a crate or npm package.
+- **Pin versions:** Commit lockfiles (`Cargo.lock`, frontend lockfile, `.terraform.lock.hcl`) and pin container base image tags in Dockerfiles and `docker-compose.yml`.
+- **Keep cloud infrastructure modular:** Isolate cloud-provider Terraform definitions (such as `infra/oci/`) from application runtime configs (`docker-compose.yml`) so moving providers never requires rewriting application code.
 
-4. **Say each rule once:** Put a design decision in the document where it belongs and link to it elsewhere rather than repeating the same constraints across multiple files.
+---
 
-5. **Keep documents focused:** Around 200 lines is a good cue to check whether a file covers too many topics and should be split, without fragmenting one coherent explanation unnecessarily.
+## 6. Keeping documentation readable
 
-6. **Keep docs alongside code:** Store module and architecture notes inside `doc/` matching the application layout so the structure stays predictable.
+External documentation inside `doc/` is the single source of truth for both people and AI sessions across conversations:
+
+1. **Use plain, direct technical prose:** Connect points cleanly without chatty filler or repetitive boilerplate disclaimers.
+2. **Avoid noisy formatting:** Do not scatter inline backticks on ordinary words, overuse bold or italics, or build wide tables that break in plain-text editors.
+3. **Give structure breathing room:** Leave blank lines between headings, paragraphs, and lists.
+4. **Say each rule once:** Place a decision in the document where it belongs and link to it elsewhere instead of duplicating it.
+5. **Keep files focused:** Around 150 to 250 lines is a good ceiling before splitting a document by concern.
+6. **Keep docs synchronized with decisions:** Update the relevant doc whenever an architecture boundary, provider capability, platform policy, or threat model changes.

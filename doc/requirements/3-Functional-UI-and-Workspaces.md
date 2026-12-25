@@ -1,59 +1,61 @@
-# Functional requirements: UI and workspaces
+# Functional requirements: UI, overlays, and workspaces
 
-Status: approved. This document specifies the user interface requirements across ToucanTL's three PySide6 windows: the main control window, the translation lens widget, and the region selector. Wayland windowing details are covered in [4-Client and screen capture.md](../4-Client%20and%20screen%20capture.md).
+Status: active baseline. This document specifies the Tauri v2 Web UI across its windows: the first-run setup wizard, main control window, floating subtitle lens, in-place bounding-box overlay, side panel, and region selector. Platform overlay behavior is detailed in [4-Client-and-Overlays.md](../4-Client-and-Overlays.md).
 
 ---
 
 ## 1. First-run setup wizard (`UI-WIZ`)
 
-- **UI-WIZ-1 (Terminal-free onboarding):** On first launch (or when configuration is missing), the application must present a setup wizard that brings the user to a working state without requiring command-line flags, configuration file edits, or game-specific hooks.
+- **UI-WIZ-1 (Terminal-free onboarding):** On first launch or when required configuration is missing, ToucanTL must launch a guided setup wizard that reaches a working state without command-line flags, manual config edits, or game hooks.
 
-- **UI-WIZ-2 (Wizard configuration steps):** The setup wizard must guide the user through selecting:
-  - UI display language (English in v1, with architecture ready for Spanish, French, Japanese, and Mandarin Chinese).
-  - Source OCR language and target translation language (filtered by engine capabilities).
-  - Visual theme preset (plain light, dark, or high-contrast theme).
-  - Translation provider and only the setup inputs required by that provider (such as selecting/downloading a local model or entering a cloud API key).
+- **UI-WIZ-2 (Focused setup flow):** The wizard must configure:
+  - UI display language (English in v1, structured for future localization).
+  - Source language (Japanese, Korean, Chinese, etc.) and target language filtered by engine capability.
+  - Visual theme preset (plain light, dark, or high-contrast).
+  - Translation provider setup—asking only for fields required by the selected mode (BYOK API key, local server URL, or Phase 2 ToucanTL Gateway sign-in).
+  - OCR engine selection and one-click download of required ONNX language models if not using Windows native OCR.
 
-- **UI-WIZ-3 (Safe cancellation and re-entry):** The user must be able to go back between wizard steps or re-run the setup flow later from the main configuration window.
-
----
-
-## 2. Main control window (`UI-MAIN`)
-
-- **UI-MAIN-1 (Quick configuration access):** The main window must let the user change capture source, crop region, source/target languages, active translation provider, and theme within a few clicks or keystrokes without restarting the application.
-
-- **UI-MAIN-2 (Session and context controls):** The main window must provide controls to start or stop capture, pause or resume translation, trigger a single manual capture, and inspect, edit, clear (rolling dialogue only or all context), or disable session context.
-
-- **UI-MAIN-3 (Source and translation inspection):** The user must be able to view both the recognized source OCR text and the resulting translation for the current line so OCR misreads can be distinguished from translation errors.
-
-- **UI-MAIN-4 (Clear status and error reporting):** The UI must clearly indicate the current session state (idle, waiting for portal permission, capturing, translating, paused, or error) and explain permission denials, stream disconnects, offline failures, rate limits, or insufficient memory in plain language.
+- **UI-WIZ-3 (Re-entry and cancellation):** Users must be able to navigate backward between steps, cancel safely, and re-run the wizard later from settings.
 
 ---
 
-## 3. Translation lens widget (`UI-LENS`)
+## 2. Main control window and side panel (`UI-MAIN`)
 
-- **UI-LENS-1 (Resizable translucent display):** The translation lens must be a minimal, resizable PySide6 window that displays translated text with configurable font size, background opacity, and plain high-contrast text styling. The user may optionally toggle showing the recognized source OCR text above the translation inside the lens.
+- **UI-MAIN-1 (Rapid controls):** Users must be able to switch capture source, overlay mode, source/target languages, provider/model, and theme within a few clicks or keystrokes without restarting.
 
-- **UI-LENS-2 (Universal normal-window baseline):** The lens must support running as a standard focusable desktop window on the primary monitor or docked on a second monitor on every Wayland compositor.
+- **UI-MAIN-2 (Session, trigger, and context controls):** The main window must provide clear controls for starting/pausing Continuous Region Watch, triggering On-Demand Hotkey Snip, locking/unlocking click-through overlays, and inspecting, editing, clearing, or disabling rolling context and durable glossaries.
 
-- **UI-LENS-3 (Compositor overlay and click-through modes):** On Wayland compositors that support `layer-shell-qt` and input region pass-through (`WA_TransparentForMouseEvents`), the user may enable always-on-top overlay mode and click-through mode so mouse clicks reach the underlying game or reader.
+- **UI-MAIN-3 (Source and translation inspection):** The Docked / Side Panel view must show both recognized source OCR text and translated text (plus recent session history) so users can distinguish OCR errors from translation errors, copy text, or add terms to a glossary.
 
-- **UI-LENS-4 (Graceful fallback and shortcut recovery):**
-  - If the active compositor does not support always-on-top overlays or click-through, the lens must fall back to a normal window and inform the user of the compositor limitation.
-  - When click-through is active, the user must be able to toggle click-through off or reposition/close the lens from the main control window so the lens cannot become permanently unreachable.
+- **UI-MAIN-4 (Actionable status and error feedback):** The UI must clearly display session state (idle, waiting for permission, watching, capturing, translating, paused, error) and explain permission denials, exclusive-fullscreen limitations, rate limits, offline states, or empty gateway credit balances in plain language.
 
 ---
 
-## 4. Region selector (`UI-REG`)
+## 3. Overlay modes (`UI-OVR`)
 
-- **UI-REG-1 (Frame-aligned region selection):** The region selector must allow the user to draw or adjust a rectangular crop area mapped accurately to the captured PipeWire stream for both single-window and full-monitor capture, or select the full frame with one action.
+- **UI-OVR-1 (Floating Subtitle Lens):** A minimal, frameless, resizable, translucent window showing the current translated dialogue (with optional source text toggle), configurable font size, background opacity, and plain high-contrast text styling.
 
-- **UI-REG-2 (Keyboard and pointer operation):** The user must be able to confirm, cancel (via `Escape`), or adjust the crop selection using either the pointer or keyboard controls.
+- **UI-OVR-2 (In-Place Bounding-Box Overlay):** A transparent click-through overlay aligned to the captured monitor/window that renders translated text boxes directly over detected OCR block coordinates `(x, y, w, h)` using legible flat backdrops sampled from surrounding box borders and automatic text fitting.
+
+- **UI-OVR-3 (Click-through safety and recovery):** When click-through is enabled on the Subtitle Lens or In-Place Overlay, mouse clicks must reach the underlying game or reader. Users must always be able to unlock, dismiss (`Escape` for snip overlays), reposition, or close overlays via global hotkey or the main control window so an overlay can never become unreachable.
+
+- **UI-OVR-4 (Universal fallback and fullscreen guidance):**
+  - The Docked / Side Panel must work on every supported Windows and Linux environment.
+  - If a Linux Wayland compositor restricts global overlay positioning or click-through, ToucanTL must fall back to the Side Panel cleanly and explain the compositor limitation.
+  - On Windows, if a user captures an exclusive-fullscreen game where standard overlays cannot stack on top, the UI must explain switching the game to Borderless Windowed or using a second monitor.
 
 ---
 
-## 5. Cloud disclosures and usage display (`UI-PRV`)
+## 4. Region selector and hotkeys (`UI-REG`)
 
-- **UI-PRV-1 (Cloud boundary disclosure):** Before sending the first request to a cloud provider, and whenever switching to a different cloud provider, the UI must clearly inform the user which provider is active and that recognized OCR text and enabled context (never screenshots) will be sent to that service.
+- **UI-REG-1 (Frame-aligned region selection):** Users must be able to drag or adjust a rectangular crop area mapped cleanly to the captured stream (monitor or window), or select the full source in one action.
 
-- **UI-PRV-2 (Honest usage reporting):** The UI must display provider usage based on the active adapter's capability: exact token or character counts when reported by the provider, clearly marked estimates when calculated locally, or an explicit "usage unavailable" label when the engine does not report usage.
+- **UI-REG-2 (Global hotkeys and keyboard operation):** Users must be able to configure global hotkeys for On-Demand Snip, Full-Screen Translate, Pause/Resume Continuous Watch, and Toggle Click-Through Lock. Region confirmation, adjustment, and cancellation (`Escape`) must work via both pointer and keyboard.
+
+---
+
+## 5. Privacy disclosures and usage display (`UI-PRV`)
+
+- **UI-PRV-1 (Data boundary disclosure):** Before the first request to any cloud provider, whenever switching providers, and whenever enabling opt-in Cloud Vision-LLM mode, the UI must clearly state which service is active and whether recognized text only or cropped images will be transmitted.
+
+- **UI-PRV-2 (Honest usage and credit reporting):** The UI must display usage matching provider capability: exact token or character counts, Phase 2 Gateway free quota / remaining credit balance, clearly labeled local estimates, or "usage unavailable".

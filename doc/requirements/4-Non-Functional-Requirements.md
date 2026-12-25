@@ -1,63 +1,61 @@
 # Non-functional requirements
 
-Status: approved. This document specifies the non-functional requirements for accessibility, performance, resource bounds, security, privacy, reliability, and packaging. Verification methods and security analysis live in [6-Testing strategy.md](../6-Testing%20strategy.md) and [7-Threat model.md](../7-Threat%20model.md).
+Status: active baseline. This document defines accessibility, performance, security, privacy, reliability, and packaging requirements across the desktop client and Phase 2 Cloud Gateway. Verification procedures live in [7-Testing-strategy.md](../7-Testing-strategy.md) and security analysis in [8-Threat-model.md](../8-Threat-model.md).
 
 ---
 
 ## 1. Accessibility (`NFR-ACC`)
 
-ToucanTL uses WCAG 2 principles as practical guidance for a Linux desktop application without claiming formal web conformance.
+ToucanTL uses WCAG 2 principles as practical desktop guidance without claiming formal web conformance.
 
-- **NFR-ACC-1 (Keyboard-only operation):** Every action in the setup wizard, main control window, region selector, and focusable lens window must be operable via keyboard alone, with a logical tab order and visible focus indicators.
+- **NFR-ACC-1 (Keyboard-only operation):** Every action in the setup wizard, main control window, region selector, glossary editor, and focusable Side Panel must be operable via keyboard alone with logical tab order and visible focus rings.
 
-- **NFR-ACC-2 (Screen-reader integration via AT-SPI2):** All interactive Qt widgets, status indicators, and error banners must expose descriptive accessible names and roles through the Linux AT-SPI2 accessibility bus.
+- **NFR-ACC-2 (Screen-reader semantics):** Interactive UI controls, status banners, and completed translations in focusable windows must expose clear ARIA roles, accessible names, and live-region announcements (waiting for full line completion when streaming so screen readers are not interrupted per token).
 
-- **NFR-ACC-3 (Controlled translation announcements):** When a translation completes, screen-reader announcement behavior must be configurable (automatic on completed line, manual trigger, or muted). If a provider streams partial tokens visually, AT-SPI2 announcements must wait until the full line completes so the screen reader is not interrupted on every token chunk.
+- **NFR-ACC-3 (UI zoom without clipping):** Control windows, Side Panel, and subtitle lens must support scaling up to 200% with clean reflow and no clipped controls or text.
 
-- **NFR-ACC-4 (UI zoom without clipping):** The UI and translation lens must support text and layout scaling (up to 200%) with proper layout reflow so controls and translated dialogue are not clipped or overlapping.
-
-- **NFR-ACC-5 (Plain high-contrast themes):** All built-in themes must use flat, solid colors without decorative animations or gradients, and provide a high-contrast preset suitable for low-vision users reading over varying backgrounds.
+- **NFR-ACC-4 (Plain high-contrast themes):** Built-in themes must use flat, solid colors without decorative animations or gradients, including a high-contrast preset designed to stay readable over busy game visuals.
 
 ---
 
-## 2. Performance and resource usage (`NFR-PERF`)
+## 2. Performance and resource budgets (`NFR-PERF`)
 
-- **NFR-PERF-1 (Reference benchmark budgets):** Concrete numeric budgets for startup time, idle CPU usage, combined RAM/VRAM usage (OCR plus local LLM), and p50/p95 latency (capture-to-OCR, OCR-to-translation, and end-to-end) must be recorded on the documented reference hardware during Phase 1 ([5-Development plan.md](../5-Development%20plan.md)) and enforced as release gates thereafter.
+- **NFR-PERF-1 (Recorded reference benchmarks):** Concrete numeric targets for startup time, idle CPU/RAM, capture-to-OCR latency, and end-to-end p50/p95 latency must be measured during Phase 1 on reference hardware and tracked as release gates thereafter.
 
-- **NFR-PERF-2 (Zero idle translation overhead):** When the captured screen region is static, image-difference filtering must prevent OCR and translation calls so background CPU/GPU usage stays minimal and zero cloud quota is consumed.
+- **NFR-PERF-2 (Near-zero idle overhead):** When the watched region is static, image-diff gating must prevent OCR and translation calls so CPU/GPU usage stays minimal and zero cloud API quota or credits are spent.
 
-- **NFR-PERF-3 (Single-process UI footprint):** All windows (main window, lens, and region selector) must share a single Python/PySide6 process rather than spawning separate embedded browser processes.
+- **NFR-PERF-3 (Lightweight client footprint):** The Tauri v2 desktop binary must avoid bundling Python runtimes, full browser engines (using OS WebView2 / WebKitGTK), or embedded LLM runtimes so installer size stays compact (~15–35 MB excluding optional downloaded ONNX OCR models).
 
-- **NFR-PERF-4 (Bounded memory under load):** Rapidly advancing dialogue or slow provider responses must never cause unbounded growth in frame buffers, request queues, or session context memory.
+- **NFR-PERF-4 (Bounded memory under load):** Rapidly changing screens or slow provider responses must never cause unbounded growth in frame buffers, pending queues, or session context memory.
 
 ---
 
 ## 3. Security and privacy (`NFR-SEC`)
 
-These requirements enforce the mitigations defined in [7-Threat model.md](../7-Threat%20model.md).
+These requirements enforce [8-Threat-model.md](../8-Threat-model.md):
 
-- **NFR-SEC-1 (Local capture and OCR boundary):** Screenshots and video frames must never be transmitted over the network. Cloud providers may only receive recognized OCR text and enabled session context.
+- **NFR-SEC-1 (Explicit data boundaries):** Screenshots stay in local memory by default and are never sent over the network unless the user explicitly enables an opt-in Vision-LLM provider. Standard cloud text providers receive only recognized OCR text and user-enabled context/glossary.
 
-- **NFR-SEC-2 (Credential storage):** Cloud API keys must be stored in the OS-backed keyring (`SecretService` / `libsecret` via keyring adapter) where available. Keys must never appear in normal configuration files, source code, test fixtures, logs, or crash reports. If secure OS storage is unavailable, the system must warn the user explicitly before allowing any fallback.
+- **NFR-SEC-2 (OS-backed secret storage):** BYOK API keys and Phase 2 Gateway auth tokens must be stored in OS-backed keyrings (Windows Credential Manager, Linux SecretService) via `SecretStore`, never in `localStorage`, plaintext config files, logs, or crash reports.
 
-- **NFR-SEC-3 (Privacy-safe logging):** Default application logs must not record screenshots, recognized OCR text, assembled prompts, session context, or translated output. Any diagnostic logging mode must be opt-in, clearly indicated in the UI, temporary, and stored in a user-controlled local directory.
+- **NFR-SEC-3 (Privacy-safe logging):** Default client and gateway logs must not store raw screenshots, recognized OCR text, prompts, context, or translations. Diagnostic capture/prompt logging on the client must be opt-in, temporary, and clearly indicated.
 
-- **NFR-SEC-4 (Untrusted input isolation):** Recognized OCR text and remote model responses must be handled strictly as untrusted data. They must never be executed as code, interpreted as system commands, or permitted to alter application configuration or persistent context facts.
+- **NFR-SEC-4 (Untrusted input isolation):** OCR output and remote model responses must be treated strictly as untrusted data and never executed as code, shell commands, or autonomous updates to durable glossaries or settings.
 
-- **NFR-SEC-5 (Controlled model and dependency origins):** Local model downloads must use verified URLs and checksum validation where available, store files in standard user data directories (`XDG_DATA_HOME`), and document third-party model and library licenses.
+- **NFR-SEC-5 (Verified local model downloads):** Downloaded ONNX OCR models must come from pinned URLs, pass SHA-256 checksum validation, reside in standard OS app-data directories, and document their licenses.
 
-- **NFR-SEC-6 (Optional gateway boundary):** If an optional local gateway adapter is enabled, it must bind strictly to loopback (`127.0.0.1` / `::1`) and restrict access so unrelated local processes cannot use the user's API keys. Any remote gateway must be treated as a separate trusted boundary requiring explicit authentication, transport encryption (TLS), data-retention disclosure, and key-ownership controls before use.
+- **NFR-SEC-6 (Gateway transport and key isolation):** All Phase 2 Gateway traffic must use HTTPS (TLS 1.2+), keep upstream provider keys exclusively server-side, verify Merchant-of-Record webhook signatures, and exclude context/glossary/vision payloads from shared caching.
 
 ---
 
 ## 4. Reliability, maintainability, and packaging (`NFR-REL`, `NFR-PKG`)
 
-- **NFR-REL-1 (Soak stability):** The application must complete a two-hour continuous reference session without crashes, unhandled exceptions, deadlocked queues, or unbounded memory growth.
+- **NFR-REL-1 (Soak stability):** The desktop client must complete a two-hour continuous reference session without crashes, unhandled panics, deadlocked channels, or unbounded memory growth.
 
-- **NFR-REL-2 (Fault isolation):** Failures in an external provider, portal session, or local model load must be caught at the adapter boundary and reported through the session service without crashing the UI event loop.
+- **NFR-REL-2 (Fault isolation):** Failures in capture streams, OCR inference, OS keyring access, or remote providers must be caught at adapter boundaries and surfaced as typed UI errors without crashing the application.
 
-- **NFR-REL-3 (Modular codebase and testability):** Domain logic must remain decoupled from Qt widgets, D-Bus portals, OCR engines, and HTTP clients so unit and contract suites run deterministically offline with zero network calls, following [2-guidelines.md](../2-guidelines.md) and [6-Testing strategy.md](../6-Testing%20strategy.md).
+- **NFR-REL-3 (Cross-platform maintainability):** Domain logic must remain decoupled from OS APIs and HTTP clients so offline unit and integration suites run fast on any platform, and Windows builds are continuously verified in CI even when primary development occurs on Linux.
 
-- **NFR-PKG-1 (Clean installation and offline startup):** A packaged build must install cleanly on a target Linux Wayland system, complete first-run setup without terminal intervention, and start and operate completely offline when configured with local OCR and a local translation engine.
+- **NFR-PKG-1 (Consumer-ready Windows installation):** Windows releases must ship as a standard single installer (NSIS or MSI) that installs, upgrades, and uninstalls cleanly without terminal commands or manual runtime setup, and runs fully offline when paired with local OCR and a local translation backend.
 
-- **NFR-PKG-2 (Transparent uninstallation):** Documentation and packaging scripts must clearly state where configuration (`XDG_CONFIG_HOME`), downloaded models (`XDG_DATA_HOME`), and keyring entries are stored so the user can remove them cleanly upon uninstall.
+- **NFR-PKG-2 (Linux packaging and clean uninstall):** Linux builds must provide clean desktop packaging (AppImage/Flatpak) and document all config (`XDG_CONFIG_HOME`), model data (`XDG_DATA_HOME`), and keyring locations for clean removal.

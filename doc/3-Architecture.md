@@ -1,63 +1,108 @@
-# Architecture overview
+# System architecture
 
-This document summarizes how ToucanTL is structured. More detailed design notes can be added under `doc/general architecture/` when an individual component grows enough to need them.
-
----
-
-## Directory layout and MVC split
-
-The codebase uses an MVC split at the UI boundary, supported by small application services where ownership is clearer. The repository folders map out as follows:
-
-- `assets/`: Images, SVGs, and static UI resources.
-
-- `controller/`: Coordinates UI actions and application services, named like `[thing]_controller`. A top-level `Toucan_Controller` can wire components together at startup, while domain rules stay elsewhere so it does not become a god object.
-
-- `view/`: Pages, windows, and PySide6 UI components only.
-
-- `model/`: Data structures and domain rules for captures, recognized text, sessions, languages, and configuration.
-
-- `util/`: General helper functions reused across modules (such as shared image cropping or file utilities), kept focused so unrelated code does not collect there.
-
-- `router/`: Currently the folder for external API communication; this should be renamed to a clearer name such as `providers/` or `adapters/`.
-
-- `database/`: Embedded persistence if configuration or session context requires it.
+This document defines the overall technical architecture of ToucanTL across the desktop client (Phase 1) and its interface to the managed Cloud API Gateway (Phase 2). Platform-specific capture and overlay behavior is detailed in [4-Client-and-Overlays.md](4-Client-and-Overlays.md), and cloud backend design is detailed in [5-Cloud-Gateway.md](5-Cloud-Gateway.md).
 
 ---
 
-## Core classes and ownership
+## 1. High-level topology
 
-The core domain stays relatively small. Capture, OCR, and translation use their own adapters and controllers, while one translation-session service owns request ordering. That service assigns each request a session and sequence ID, bounds pending work, cancels obsolete requests where supported, and rejects stale responses. The UI observes this session instead of coordinating providers directly.
+ToucanTL is split into two loosely coupled systems:
 
-The model layer defines cohesive types such as `capture_moment`, `language`, `configuration`, and `translation_request`, alongside enums for fixed domain options such as supported languages. Group related types together logically instead of placing every small class in its own file.
+1. **ToucanTL Desktop Client (Phase 1):** A Tauri v2 desktop application with a Rust core backend and a lightweight Web UI frontend. It handles screen capture, frame gating, local OCR, overlays, hotkeys, local context/glossaries, and direct translation calls (BYOK or local OpenAI-compatible servers).
 
-In the view layer, PySide6 provides the main window for controlling and configuring the tool alongside small frameless `QWidget` windows for the translucent translation box and region selector.
+2. **ToucanTL Cloud API Gateway (Phase 2):** An independent, containerized backend service that authenticates users, enforces free-tier rate limits or credit balances, caches safe repeat translations, and proxies requests to upstream translation/LLM providers.
 
----
-
-## Pipeline and provider rules
-
-- Image differences skip unchanged frames before OCR runs, while a short text-stability check waits for OCR output to settle before calling a translation engine. Separating these checks prevents animated backgrounds or partially typed dialogue from triggering unnecessary translations.
-
-- Normal dialogue mode prioritizes the newest stable line. If requests fall behind, older queued frames can be dropped, and an older response can never overwrite a newer line on screen. Any future full-history mode must define its own explicit policy rather than using an unbounded queue.
-
-- Changing the provider, language, capture region, or context invalidates affected pending work. Retries remain bounded so offline states or rate limits cannot keep growing the queue.
-
-- OCR, capture, translation, key storage, and persistence sit behind adapters. Provider adapters advertise the capabilities they actually support—language pairs, context support, streaming, cancellation, and usage reporting—instead of forcing every local model or MT engine behind an OpenAI-shaped interface. Usage displays whatever a provider supplies (tokens, characters, estimates, or unavailable).
-
-- One explicit lifecycle owner manages loading, unloading, downloads, CPU fallback, and out-of-memory errors for local models, measuring OCR and LLM memory usage together.
-
-- If a translation cache is added later, cache keys must include source text, target language, provider, model, prompt version, and relevant context.
+The desktop client never requires the Cloud Gateway to function. From the client's perspective, the Cloud Gateway is simply one implementation of the same `TranslationProvider` adapter interface used by direct cloud APIs and local engines.
 
 ---
 
-## Technology stack
+## 2. Repository layout (target structure)
 
-For the initial release, PaddleOCR handles local text recognition and `llama.cpp` runs small local GGUF models. Traditional machine translation remains an equal option alongside LLMs, with Argos Translate as the main local candidate pending checks on language pairs, translation quality, packaging, and licenses.
+Once implementation begins, the repository is organized cleanly around Tauri v2 and independent cloud/infrastructure folders:
 
-For the UI, PySide6 (Qt6) avoids running separate browser processes alongside local OCR and language models, while providing shared-process translucent windows, QSS theming, and AT-SPI2 accessibility integration. 
+- `doc/`: Product vision, architecture, cloud design, plans, testing, threat model, and SRS.
+- `apps/desktop/`: Tauri v2 desktop application.
+  - `src-tauri/src/core/`: Pure domain logic (pipeline state machine, frame differ, text stability/dedup, session sequencer, context/glossary store, prompt builder).
+  - `src-tauri/src/platform/`: OS trait definitions and implementations (`windows/` and `linux/`) for screen capture, overlay window flags, global hotkeys, native OCR, and OS keyring.
+  - `src-tauri/src/ocr/`: OCR adapter trait and engines (Windows WinRT OCR, ONNX CJK/manga models via `ort`).
+  - `src-tauri/src/providers/`: Translation provider adapters (OpenAI-compatible cloud/local, Gemini, DeepSeek, Cloud MT, local MT, Vision LLM, and ToucanTL Gateway client).
+  - `src-tauri/src/storage/`: Local SQLite/JSON persistence for settings, profiles, and user-confirmed glossaries.
+  - `src-tauri/src/commands/`: Thin Tauri IPC command handlers and event emitters.
+  - `src/`: TypeScript Web UI (main control window, floating subtitle lens, in-place bounding-box overlay, region selector, first-run wizard).
+- `services/gateway/` *(Phase 2)*: Cloud API Gateway service, auth, credit ledger, caching, and Dockerfiles.
+- `infra/` *(Phase 2)*: Cloud-agnostic Terraform modules (`infra/oci/`, etc.) and `docker-compose.yml` deployment definitions.
 
-Wayland capture uses `xdg-desktop-portal` (ScreenCast), PipeWire, and GStreamer behind a decoupled capture adapter. See [4-Client and screen capture.md](4-Client%20and%20screen%20capture.md) for how Wayland capture and overlays are handled, noting that GTK4 with `gtk4-layer-shell` is only a fallback investigation for overlays and not a parallel client.
+---
 
-Persistence starts with the smallest embedded store that fits configuration and bounded session context, keeping a document database as an option if the stored structure benefits from it. Context rules are defined in [1-About.md](1-About.md), and data-protection rules are covered in [7-Threat model.md](7-Threat%20model.md). 
+## 3. Desktop core pipeline
 
-For networking, a direct HTTP client that reuses connections is tested first; the optional gateway only stays if benchmarks show a clear benefit and its trust boundary is defined. API keys belong in OS-backed key storage where available rather than configuration files or logs.
+Rather than traditional OOP MVC, the Rust core runs an **event-driven, bounded pipeline** with strict backpressure:
+
+```
+Capture Trigger (Continuous Region Watch OR Hotkey Snip)
+  -> Platform Capture Adapter (in-memory BGRA/RGBA frame)
+  -> Crop & Image-Diff Gate (drop unchanged frames in continuous mode)
+  -> OCR Adapter (returns text blocks + bounding boxes + confidence)
+     [OR Vision-LLM bypass when opt-in Vision mode is active]
+  -> Text Stability & Dedup Gate (continuous mode only)
+  -> Translation Session Service (session_id, seq_id, bounded queue, cancellation)
+  -> Provider Adapter (BYOK / Local Server / Local MT / Managed Gateway)
+  -> UI State Event -> Overlay / Side Panel Renderer
+```
+
+### Pipeline invariants
+
+- **Source-agnostic translation requests:** The `TranslationSession` accepts normalized text-block requests (not raw screenshots, except when a Vision-capable adapter is explicitly chosen). This lets future document/PDF parsers or text hooks feed the exact same session and glossary layer.
+- **Newest-line priority in continuous mode:** At most one translation request is in flight and at most one newer stable request waits in the slot. Newer stable text replaces the waiting slot and cancels the in-flight request if supported.
+- **Stale-response rejection:** Every request carries `(session_id, seq_id)`. Responses from an older session or older sequence number are dropped before reaching the UI.
+- **Configuration invalidation:** Changing provider, language pair, capture region, or context state bumps the session generation and cancels pending work.
+- **Bounded retries:** Offline states, timeouts, and rate limits surface clear UI states instead of looping endlessly or draining quota.
+
+---
+
+## 4. OCR architecture
+
+OCR runs behind a unified `OcrEngine` trait that accepts an in-memory cropped image plus source language and returns structured blocks (`text`, normalized `bbox`, orientation, confidence).
+
+ToucanTL uses a pragmatic tiered OCR strategy rather than relying on a single heavy Python framework:
+
+1. **Windows Native OCR (`Windows.Media.Ocr` via `windows-rs`):** Zero download size, fast execution, built into Windows 10/11. Strong baseline for clean horizontal text.
+2. **Cross-Platform ONNX OCR (`ort` / ONNX Runtime):** Runs lightweight exported models (such as PaddleOCR/RapidOCR detection+recognition for JP/KR/ZH and optional specialized vertical Japanese models like `manga-ocr` ONNX) directly in Rust with no Python runtime.
+3. **Opt-In Cloud Vision-LLM Mode:** Sends only the user-selected cropped image to a multimodal LLM for combined reading and translation. Particularly effective for stylized manga fonts, furigana, and noisy RPG HUDs. Requires explicit opt-in and clear privacy disclosure.
+
+---
+
+## 5. Translation provider architecture
+
+Every translation engine implements a `TranslationProvider` trait that advertises explicit capabilities:
+
+- Supported source and target language pairs.
+- Context and glossary prompt support.
+- Vision (direct cropped image) support.
+- Streaming partial output and in-flight cancellation support.
+- Usage reporting type (tokens, characters, credits, local estimate, or unavailable).
+
+### Supported provider categories
+
+- **BYOK Cloud LLMs:** OpenAI-compatible endpoints, Gemini, DeepSeek, etc., using persistent HTTP connection pooling (`reqwest`).
+- **Local LLMs (External Server):** Connects to user-managed local servers (Ollama, LM Studio, `llama-server`) over loopback HTTP (`OpenAI-compatible` API). ToucanTL intentionally does not bundle `llama.cpp` or GPU drivers.
+- **Traditional Machine Translation:** Cloud MT APIs (BYOK) and optional lightweight local MT (such as ONNX/CTranslate2-based models or external local service) for fast, low-resource, context-free translation.
+- **ToucanTL Managed Gateway (Phase 2):** Authenticated HTTPS client connecting to the ToucanTL API Gateway using account tokens instead of user-owned upstream keys.
+
+---
+
+## 6. Context, glossaries, and local storage
+
+- **Configuration and glossaries:** Stored locally in standard OS app-data directories (`AppData` on Windows, `XDG_CONFIG_HOME` / `XDG_DATA_HOME` on Linux) using SQLite (for glossaries, game profiles, and optional history) and typed JSON/TOML settings.
+- **Credentials:** API keys and gateway auth tokens are stored strictly in OS-backed keychains (Windows Credential Manager via Win32, Linux SecretService/libsecret) through a `SecretStore` trait—never in plaintext config files or logs.
+- **Two-part bounded context:**
+  - **Rolling session window:** Fixed cap of recent source/translated line pairs, scoped strictly to the active session, inspectable and clearable independently of glossaries.
+  - **User-confirmed durable facts (glossaries/profiles):** Character names, pronouns, and terminology stored per game/project profile. Models never autonomously mutate durable facts.
+
+---
+
+## 7. Why Tauri v2 over Python/PySide6
+
+- **Distribution for everyday Windows users:** Produces ~10–20 MB native installers (NSIS/MSI) using the system WebView2 runtime, avoiding 150 MB–2 GB Python/Qt/PaddlePaddle bundles and DLL conflicts.
+- **Direct native OS access:** Rust calls `Windows.Graphics.Capture`, `SetWindowDisplayAffinity`, Win32 overlay styles, `Windows.Media.Ocr`, and Linux `ashpd`/PipeWire directly with minimal memory overhead.
+- **Modern overlay rendering:** Rendering crisp, zoomable, accessible floating lenses and multi-bubble in-place overlays (and later a manga/PDF reader view) is dramatically cleaner in HTML/CSS than Qt Style Sheets, and shares frontend tooling with any future web extension.
