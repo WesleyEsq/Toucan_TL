@@ -6,8 +6,8 @@ Status: active baseline. This document specifies screen and window capture, capt
 
 ## 1. Screen and window capture (`CAP`)
 
-- **CAP-1 (Platform-abstracted capture backends):** Screen and window capture must operate behind a Rust `CaptureBackend` trait:
-  - On Windows 10/11: use `Windows.Graphics.Capture` for monitors and application windows (including Borderless Fullscreen games and emulators) without injecting DLLs into target processes.
+- **CAP-1 (Platform-abstracted capture backends):** Screen and window capture must operate behind a `CaptureSource` protocol in `apps/engine/`:
+  - On Windows 10/11: use `Windows.Graphics.Capture` (or compositor-safe capture) for monitors and application windows (including Borderless Fullscreen games and emulators) without injecting DLLs into target processes.
   - On Linux Wayland: use `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus and PipeWire streams.
 
 - **CAP-2 (Permission denial and recovery):** If the user cancels or denies a capture permission dialog, or if a stream fails to initialize, the application must stay responsive, explain the state clearly, and allow retrying without restart.
@@ -34,12 +34,12 @@ Status: active baseline. This document specifies screen and window capture, capt
 
 - **OCR-1 (Image-difference gate):** In Continuous Region Watch mode, each cropped frame must be compared against the previous processed frame so static scenes drop immediately before invoking OCR.
 
-- **OCR-2 (Structured OCR adapter with bounding boxes):** Local OCR engines must implement an `OcrEngine` trait accepting an in-memory cropped image and source language, returning ordered text blocks with text content, normalized bounding box `(x, y, w, h)`, orientation (horizontal/vertical), and confidence score where available.
+- **OCR-2 (Composable text detection and recognition):** Local OCR must separate box/bubble detection (`TextDetector`) and text recognition (`TextRecognizer`) behind a unified `OcrPipeline` accepting an in-memory cropped image and source language, returning ordered text blocks with text content, normalized bounding box `(x, y, w, h)`, orientation (horizontal/vertical), and confidence score where available.
 
-- **OCR-3 (Tiered OCR engines):** The client must support selecting from available OCR backends according to platform and capability:
-  - **Cross-platform ONNX OCR (`ort`):** Lightweight exported CJK detection and recognition models (such as RapidOCR/PaddleOCR-ONNX, with optional specialized Japanese vertical models like `manga-ocr` ONNX) supporting horizontal and vertical Japanese, Korean, and Chinese text without bundling Python.
+- **OCR-3 (Tiered OCR engines):** The engine must support selecting from available OCR backends according to platform and capability:
+  - **Cross-platform ONNX OCR (`onnxruntime` in Python):** Lightweight exported CJK detection and recognition models (such as PaddleOCR/RapidOCR PP-OCRv4/v5, with room for dedicated manga bubble detectors such as `comic-text-detector`) supporting horizontal and vertical Japanese, Korean, and Chinese text without bundling PyTorch or CUDA.
   - **Windows Native OCR (`Windows.Media.Ocr`):** Available automatically on Windows 10/11 with zero additional model download.
-  - **Opt-In Cloud Vision-LLM Bypass:** When enabled by the user on a Vision-capable translation provider, skips local OCR and sends the cropped image directly for combined reading and translation.
+  - **Opt-In Vision-LLM Bypass:** When enabled by the user on a Vision-capable translation provider (cloud BYOK or local VLM via Ollama/LM Studio), skips local text recognition and sends cropped images directly for combined reading and translation.
 
 - **OCR-4 (Empty and low-confidence filtering):** Frames yielding empty text or blocks below the configured confidence threshold must not trigger translation requests or erase the currently displayed subtitle unless the user clears the display.
 

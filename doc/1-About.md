@@ -18,7 +18,7 @@ Optical Character Recognition (OCR) is the universal fallback: it is inherently 
 
 - **Zero-friction user experience:** An everyday user should download a single installer, pick languages, select a screen area or hit a hotkey, and read translations without touching a terminal, game hooks, or complex scripts.
 
-- **Windows-first product, Linux-native development:** Most PC gamers and manga readers are on Windows, so Windows 10/11 compatibility, native capture, and crisp overlays are primary product requirements. Development currently happens on Linux (Wayland), so OS-specific capture, overlay, and keyring code stays cleanly isolated behind Rust platform traits so both platforms build and run cleanly.
+- **Windows-first product, Linux-native development:** Most PC gamers and manga readers are on Windows, so Windows 10/11 compatibility, native capture, and crisp overlays are primary product requirements. Development currently happens on Linux (Wayland), so OS-specific window, hotkey, capture, and keyring code stays cleanly isolated behind platform adapters so both platforms build and run cleanly.
 
 - **Local-first by default, vision-capable when needed:** Screen capture, cropping, frame diffing, and baseline OCR run locally in memory. Sending cropped screenshots directly to a multimodal Vision LLM is supported strictly as an opt-in provider mode for stylized fonts, vertical manga, or complex game HUDs where local OCR struggles.
 
@@ -36,13 +36,13 @@ ToucanTL is built in deliberate stages so each phase yields a shippable, testabl
 
 ### Phase 1: Desktop Client (BYOK and local engines)
 
-Deliver a fast, reliable Tauri v2 desktop application (Rust backend + Web UI) for Windows and Linux Wayland:
+Deliver a fast, reliable desktop application (Tauri v2 UI/overlay shell + bundled Python engine CLI) for Windows and Linux Wayland:
 
 - On-demand hotkey snip/capture with in-place bounding-box overlays (primary display mode) for manga pages, RPG menus, HUDs, and on-screen text.
 - Continuous region watch (with in-place or optional floating subtitle lens) for recurring game dialogue boxes and subtitles.
 - Docked/second-monitor panel for source/translation inspection, history, accessibility, and strict Wayland fallback.
-- Local OCR (Windows built-in OCR on Windows; lightweight ONNX CJK/manga models cross-platform) plus optional Vision LLM translation.
-- Cloud BYOK providers (LLM and traditional MT), local traditional MT, and local LLM integration via standard OpenAI-compatible HTTP endpoints (without embedding heavy LLM runtimes inside the app).
+- Local OCR and text/bubble detection in Python (ONNX Runtime models such as PaddleOCR/RapidOCR and optional manga bubble detectors, plus Windows native OCR on Windows) alongside opt-in Vision LLM translation.
+- Cloud BYOK providers (LLM and traditional MT), local traditional MT, and local LLM integration via standard OpenAI-compatible HTTP endpoints (without bundling PyTorch or heavy LLM runtimes inside the app).
 
 ### Phase 2: Managed Cloud API Gateway
 

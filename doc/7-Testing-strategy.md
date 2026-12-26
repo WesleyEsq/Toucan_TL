@@ -8,52 +8,53 @@ Status: planning. This document defines how the ToucanTL desktop client and futu
 
 Testing is embedded into day-to-day development using a three-track Hybrid TDD workflow rather than applying rigid test-first rules to OS windowing or CSS pixels:
 
-1. **Strict TDD (Red → Green → Refactor) for `core/` and Gateway business logic:** Write failing unit tests first for frame diffing, coordinate normalization, text-stability debouncing, sequence/stale rejection, context deduplication, prompt framing, and Phase 2 credit ledger atomicity. Because `core/` has zero OS or network I/O, `cargo test` completes in under a second.
-2. **Contract tests alongside every Adapter:** Whenever adding a translation provider (`OpenAiCompat`, `Gemini`, `DeepSeek`, `ToucanGateway`) or `OcrEngine`, pair it with deterministic `wiremock` or fixture-based contract tests covering happy paths, streaming/cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
-3. **Spike → Lock → Checklist for OS Capture and UI Overlays:** Prototype OS-specific capture (PipeWire, `Windows.Graphics.Capture`), overlay window flags, and CSS bubble layouts directly on the real desktop first, then lock the adapter boundary with fake-backed integration tests and add a verification item to the manual OS checklist below.
+1. **Strict TDD (Red → Green → Refactor) for `apps/engine/core/` and Gateway business logic:** Write failing unit tests first for frame diffing, coordinate normalization, reading-order sorting, border-color sampling, text-stability debouncing, sequence/stale rejection, context deduplication, prompt framing, and Phase 2 credit ledger atomicity. Because `core/` has zero OS or network I/O, the offline test suite completes in under a second.
+2. **Contract tests alongside every Adapter:** Whenever adding a translation provider (`OpenAiCompat`, `Gemini`, `DeepSeek`, `ToucanGateway`), OCR stage (`TextDetector`/`TextRecognizer`), or stdio protocol command, pair it with deterministic mock-HTTP (`respx`/`httpx.MockTransport`) or fixture-based contract tests covering happy paths, streaming/cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
+3. **Spike → Lock → Checklist for OS Capture and UI Overlays:** Prototype OS-specific capture (PipeWire, `Windows.Graphics.Capture`), overlay window flags, and CSS bounding-box layouts directly on the real desktop first, then lock the adapter boundary with fake-backed integration tests and add a verification item to the manual OS checklist below.
 
 ### Core testing principles
 
-- **Fast, deterministic, offline default suite:** Automated unit, contract, and pipeline tests run with zero live network calls, zero real API keys, and zero OS display dependencies by programming against Rust ports (`CaptureBackend`, `OcrEngine`, `TranslationProvider`, `SecretStore`, `Clock`).
-- **Deterministic async time:** Use an injected `Clock` trait and `tokio::time::pause()` so stability windows (`OCR-5`), rate limits, and timeouts execute in milliseconds without real `sleep()` flakiness.
-- **Arrange-Act-Assert with builders:** Use fluent fixture builders (`FrameBuilder`, `OcrBlockBuilder`, `RequestBuilder`) and assert domain invariants and failure paths rather than brittle exact LLM prose.
+- **Fast, deterministic, offline default suite:** Automated unit, contract, and pipeline tests run with zero live network calls, zero real API keys, zero downloaded ONNX binaries, and zero OS display dependencies by programming against Python `Protocol` ports (`CaptureSource`, `TextDetector`, `TextRecognizer`, `TranslationProvider`, `SecretStore`, `Clock`) and Rust OS traits (`OverlayController`, `HotkeyManager`).
+- **Deterministic async time:** Use an injected `Clock` protocol so stability windows (`OCR-5`), rate limits, and timeouts execute in milliseconds without real `sleep()` flakiness.
+- **Arrange-Act-Assert with builders:** Use small fixture helpers (`make_frame`, `make_ocr_block`, `make_request`) and assert domain invariants and failure paths rather than brittle exact LLM prose.
 - **No private user data in fixtures:** Test images and text fixtures are synthetic or openly licensed and scrubbed of personal data.
 
 ### Definition of Done (per feature)
 
-- New `core/` and gateway logic is covered by deterministic offline tests (Arrange-Act-Assert, zero real sleeps).
-- Automated quality gates pass (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, frontend type-check/tests, and generated Rust ↔ TypeScript IPC types in sync).
-- Windows `#[cfg(target_os = "windows")]` targets compile cleanly in CI.
+- New `apps/engine/core/` and gateway logic is covered by deterministic offline tests (Arrange-Act-Assert, zero real sleeps).
+- Automated quality gates pass: Python lint/typecheck/tests, Rust shell `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, and frontend `tsc --noEmit` + `vite build`.
+- Windows `#[cfg(target_os = "windows")]` shell targets compile cleanly in CI.
 - Affected documentation in `doc/` is updated if any contract, capability, or requirement changed.
 
 ---
 
 ## 2. Desktop client test levels
 
-### Unit tests (`cargo test` and frontend unit tests)
+### Unit tests (`pytest`/`unittest`, `cargo test`, and frontend unit tests)
 
 Pure logic with no OS I/O or network:
 
-- Image-diff thresholds, normalized crop coordinate math, and aspect-ratio resize detection.
+- Image-diff thresholds, normalized crop coordinate math, reading-order sorting, border-color sampling, and aspect-ratio resize detection.
 - Text stability windows, punctuation-jitter deduplication, and translation-echo suppression.
 - `TranslationSession` ordering: newest-line priority, single waiting slot replacement, monotonic sequence IDs, stale-response rejection, and config-change invalidation.
 - Context window caps, backlog/repeated-line deduplication, glossary injection, and untrusted-text prompt framing.
+- NDJSON stdio request/response/event framing and Tauri sidecar relay parsing.
 - Frontend state reducers, bounding-box layout scaling, and IPC type serialization.
 
 ### Contract and integration tests
 
 Real components wired together with fake adapters at the OS and HTTP boundaries:
 
-- Provider adapters verified against local mock HTTP servers (`wiremock`) for normal responses, streaming chunks, cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
-- OCR adapters tested against small licensed CJK test images (horizontal Japanese, vertical Japanese, Korean, Simplified/Traditional Chinese) validating bounding-box structure and non-empty text.
-- End-to-end pipeline integration tests feeding scripted frame sequences (static frames, typewriter dialogue, rapid skips, stream disconnects) through the real session service.
+- Provider adapters verified against local mock HTTP transports (`httpx.MockTransport` / `respx`) for normal responses, streaming chunks, cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
+- OCR pipeline tested against small licensed CJK test images (horizontal Japanese, vertical Japanese, Korean, Simplified/Traditional Chinese) validating bounding-box structure and non-empty text (run locally via `toucantl-engine bench`, keeping CI offline and model-free).
+- End-to-end pipeline integration tests feeding scripted frame sequences (static frames, typewriter dialogue, rapid skips, stream disconnects) through the real session service and stdio protocol.
 
 ### Cross-platform compilation and packaging checks (CI)
 
 Because development happens on Linux while Windows is the primary target:
 
-- Every pull request runs Rust unit/integration tests, `clippy`, `rustfmt`, frontend type-check/tests, and a **Windows compilation check** (native Windows runner on GitHub Actions) to guarantee `#[cfg(target_os = "windows")]` code never bitrots.
-- Release builds verify Windows NSIS/MSI installers and Linux AppImage/Flatpak bundles.
+- Every pull request runs Python engine lint/tests, Rust shell `clippy`/`rustfmt`/`test`, frontend type-check/build, and a **Windows compilation check** (native Windows runner on GitHub Actions) to guarantee `#[cfg(target_os = "windows")]` shell code never bitrots.
+- Release builds verify Windows NSIS/MSI installers (bundling the lean Python engine) and Linux AppImage/Flatpak bundles.
 
 ### System and manual OS verification
 
@@ -74,7 +75,7 @@ Run before milestones and releases on real OS sessions (Linux Wayland during act
 
 Treat model quality separately from CI pass/fail tests using a small, versioned synthetic/licensed benchmark set (game dialogue boxes, RPG menus, vertical manga panels across JP/KR/ZH):
 
-- Track OCR character accuracy, reading-order correctness, end-to-end p50/p95 latency, and memory footprint per OCR engine (`Windows.Media.Ocr`, ONNX RapidOCR, optional `manga-ocr`, opt-in Vision-LLM).
+- Track OCR character accuracy, bounding-box/reading-order correctness, end-to-end p50/p95 latency, and memory footprint per OCR backend (`Windows.Media.Ocr`, PaddleOCR/RapidOCR ONNX, optional manga bubble detectors, opt-in Vision-LLM).
 - Compare translations with and without rolling context/glossary against a fixed rubric before adding context complexity.
 
 ---

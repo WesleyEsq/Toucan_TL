@@ -24,7 +24,8 @@ Status: active design baseline. This threat model covers both the Phase 1 Tauri 
 
 ## 3. Desktop client threats and mitigations
 
-- **API key and token exposure:** Store BYOK keys and gateway refresh tokens exclusively in OS-backed keyrings (Windows Credential Manager, Linux SecretService) via `SecretStore`. Never store secrets in frontend `localStorage`, plain JSON configs, logs, crash dumps, or test fixtures. If OS keyring access fails, warn the user explicitly instead of silently writing plaintext files.
+- **Sidecar IPC isolation:** Communication between the Tauri shell and the Python engine runs strictly over parent-owned `stdin`/`stdout` pipes (`toucantl-engine serve`), opening zero localhost TCP ports so browser tabs or unrelated local processes cannot invoke the engine.
+- **API key and token exposure:** Store BYOK keys and gateway refresh tokens exclusively in OS-backed keyrings (Windows Credential Manager, Linux SecretService) via `SecretStore` (Python `keyring`). Never store secrets in frontend `localStorage`, plain JSON configs, logs, crash dumps, or test fixtures. If OS keyring access fails, warn the user explicitly instead of silently writing plaintext files.
 - **Unexpected cloud or screenshot disclosure:** Display the active provider and data mode (Local / Cloud Text / Cloud Vision) clearly in the UI. Switching providers isolates sessions immediately so queued text or images never leak to a newly selected provider. Vision-LLM mode requires explicit opt-in.
 - **Sensitive logging:** Default logs never record frames, OCR text, prompts, context, or translations. Diagnostic exports must be opt-in, temporary, clearly indicated, and redacted where possible.
 - **Prompt injection and context poisoning:** OCR text and model responses are always untrusted input. Frame OCR text strictly as data to translate inside provider prompts. Models never execute commands, alter app settings, or autonomously mutate durable glossary facts.

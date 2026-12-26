@@ -1,25 +1,25 @@
-//! ToucanTL desktop library root and Composition Root.
+//! ToucanTL Tauri v2 desktop shell root.
+//!
+//! Rust owns OS windowing (transparent click-through overlays, capture exclusion),
+//! global hotkeys, and supervising the persistent Python engine CLI (`toucantl-engine serve`).
+//! Capture, OCR, translation, context, and storage live in `apps/engine/`.
 
 pub mod commands;
-pub mod core;
-pub mod ocr;
 pub mod platform;
-pub mod providers;
-pub mod storage;
+pub mod sidecar;
 
 use std::sync::Arc;
 
 use commands::{get_app_status, AppState};
-use core::types::{SessionId, SessionState};
 use platform::create_platform_bundle;
+use sidecar::EngineStatus;
 
 /// Builds and launches the Tauri desktop application.
 pub fn run() {
     let platform = create_platform_bundle();
     let state = AppState {
         platform: Arc::new(platform),
-        session_id: SessionId(1),
-        session_state: SessionState::Idle,
+        engine_status: EngineStatus::Stopped,
     };
 
     tauri::Builder::default()

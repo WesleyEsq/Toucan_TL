@@ -10,8 +10,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  python-engine:
+    name: Python Engine (Lint, Typecheck & Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install engine dev dependencies
+        working-directory: apps/engine
+        run: python -m pip install -e ".[dev]"
+
+      - name: Ruff lint and format check
+        working-directory: apps/engine
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+
+      - name: Pyright typecheck
+        working-directory: apps/engine
+        run: pyright
+
+      - name: Offline unit and stdio protocol tests
+        working-directory: apps/engine
+        run: pytest -v
+
   linux:
-    name: Linux (Lint, Test & Frontend)
+    name: Linux Desktop Shell (Lint, Test & Frontend)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,10 +88,20 @@ jobs:
         run: cargo test --lib
 
   windows-check:
-    name: Windows (Compile & Test Check)
+    name: Windows (Engine & Desktop Shell Check)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Windows Python engine tests
+        working-directory: apps/engine
+        run: |
+          python -m pip install -e ".[dev]"
+          pytest -v
 
       - uses: actions/setup-node@v4
         with:

@@ -2,7 +2,7 @@
 
 Cross-platform desktop screen translator for Japanese, Korean, and Chinese games, manga, emulators, and scanned media.
 
-ToucanTL uses local-first Optical Character Recognition (OCR) and modern translation engines to translate text directly on screen with zero game-specific hooks or complex setup. It is built as a Windows-first, Linux-compatible desktop application using Tauri v2 (Rust + Web UI), designed to work with user-supplied API keys (BYOK), local OpenAI-compatible LLMs, and an optional managed cloud translation gateway.
+ToucanTL uses local-first Optical Character Recognition (OCR) and modern translation engines to translate text directly on screen with zero game-specific hooks or complex setup. It pairs a Windows-first, Linux-compatible **Tauri v2** desktop shell (React Web UI + Rust OS overlay/hotkey/sidecar host) with a **Python engine CLI** (`apps/engine/`) handling capture, OCR, text/bubble detection, translation providers, and local glossaries. It works with user-supplied API keys (BYOK), local OpenAI-compatible LLMs, and an optional managed cloud translation gateway.
 
 ## Documentation
 

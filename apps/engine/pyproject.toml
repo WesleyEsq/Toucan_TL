@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "toucantl-engine"
+version = "0.1.0"
+description = "Local-first OCR, detection, and translation engine CLI for ToucanTL"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.9",
+  "pyright>=1.1.390",
+]
+
+[project.scripts]
+toucantl-engine = "toucantl_engine.cli.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/toucantl_engine"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+include = ["src", "tests"]
+extraPaths = ["src"]
+typeCheckingMode = "standard"

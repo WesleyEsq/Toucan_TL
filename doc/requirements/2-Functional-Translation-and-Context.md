@@ -38,7 +38,7 @@ Status: active baseline. This document specifies translation session coordinatio
 
 - **PRV-3 (Provider isolation):** Switching providers must start a clean session state so pending requests, API keys, auth tokens, usage counters, and context prompts never leak across providers.
 
-- **PRV-4 (Persistent HTTP connection reuse):** All remote and loopback HTTP provider adapters must share pooled persistent HTTP connections (`reqwest::Client`) to minimize TLS and handshake latency.
+- **PRV-4 (Persistent HTTP connection reuse):** All remote and loopback HTTP provider adapters in Python must share pooled persistent HTTP connections (`httpx.AsyncClient`) to minimize TLS and handshake latency.
 
 - **PRV-5 (Local ONNX model management):** Downloading and loading local ONNX OCR models must be owned by a dedicated model manager with SHA-256 verification, cancellation, progress reporting, and graceful out-of-memory or CPU-fallback handling.
 

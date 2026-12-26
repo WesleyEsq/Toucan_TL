@@ -1,9 +1,14 @@
 /**
- * IPC contract mirrors for the Rust core status payload.
- * Will be auto-generated from Rust serde types once IPC codegen is wired.
+ * IPC contract mirrors for the Tauri shell status payload and Python engine states.
  */
 
 export type PlatformId = "windows" | "linux" | "unsupported";
+
+export type EngineStatus =
+  | { kind: "stopped" }
+  | { kind: "starting" }
+  | { kind: "ready"; version: string }
+  | { kind: "error"; message: string };
 
 export type SessionState =
   | { kind: "idle" }
@@ -16,16 +21,12 @@ export type SessionState =
 
 export interface PlatformCapabilities {
   platform: PlatformId;
-  capture_supported: boolean;
   overlay_exclude_from_capture: boolean;
-  native_ocr_available: boolean;
   global_hotkeys_supported: boolean;
-  secure_keyring_available: boolean;
 }
 
 export interface AppStatusSnapshot {
   version: string;
-  session_id: number;
-  session_state: SessionState;
+  engine_status: EngineStatus;
   capabilities: PlatformCapabilities;
 }

@@ -2,22 +2,16 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppStatusSnapshot } from "./types/ipc";
 
-function formatSessionState(state: AppStatusSnapshot["session_state"]): string {
-  switch (state.kind) {
-    case "idle":
-      return "Idle";
-    case "waiting_permission":
-      return "Waiting for permission";
-    case "watching":
-      return "Watching region";
-    case "snipping":
-      return "Snipping";
-    case "translating":
-      return `Translating (#${state.seq_id})`;
-    case "paused":
-      return `Paused: ${state.reason}`;
+function formatEngineStatus(status: AppStatusSnapshot["engine_status"]): string {
+  switch (status.kind) {
+    case "stopped":
+      return "Stopped (ready for Phase 1 sidecar spawn)";
+    case "starting":
+      return "Starting Python engine…";
+    case "ready":
+      return `Ready (v${status.version})`;
     case "error":
-      return `Error (${state.code}): ${state.message}`;
+      return `Error: ${status.message}`;
   }
 }
 
@@ -44,20 +38,20 @@ export function App() {
       <header>
         <h1>ToucanTL</h1>
         <p className="label">
-          Local-first screen translation lens — Phase 0 scaffold.
+          Local-first screen translation lens — Tauri shell + Python engine CLI scaffold.
         </p>
       </header>
 
       <section className="panel" aria-live="polite">
         <h2>Runtime Status</h2>
         {error && (
-          <p role="alert">Unable to reach Rust core: {error}</p>
+          <p role="alert">Unable to reach Tauri shell: {error}</p>
         )}
         {!error && !status && <p className="label">Loading status…</p>}
         {status && (
           <div>
             <div className="status-row">
-              <span className="label">Version</span>
+              <span className="label">Shell version</span>
               <span>{status.version}</span>
             </div>
             <div className="status-row">
@@ -67,25 +61,23 @@ export function App() {
               </span>
             </div>
             <div className="status-row">
-              <span className="label">Session</span>
-              <span>
-                #{status.session_id} — {formatSessionState(status.session_state)}
-              </span>
+              <span className="label">Python engine</span>
+              <span>{formatEngineStatus(status.engine_status)}</span>
             </div>
             <div className="status-row">
               <span className="label">Capture exclude flag</span>
               <span>
                 {status.capabilities.overlay_exclude_from_capture
                   ? "Supported"
-                  : "Fallback mode"}
+                  : "Wayland fallback mode"}
               </span>
             </div>
             <div className="status-row">
-              <span className="label">Native OS OCR</span>
+              <span className="label">Global hotkeys</span>
               <span>
-                {status.capabilities.native_ocr_available
-                  ? "Available"
-                  : "Use ONNX / Vision"}
+                {status.capabilities.global_hotkeys_supported
+                  ? "Supported"
+                  : "Manual / portal fallback"}
               </span>
             </div>
           </div>

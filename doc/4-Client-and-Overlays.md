@@ -8,14 +8,12 @@ This document defines how the Tauri v2 desktop client handles screen capture, ov
 
 The majority of end users run Windows 10/11, while active development takes place on Linux (Wayland) without a dual-boot setup. To keep both environments first-class without blocking progress:
 
-- All OS-dependent features sit behind clean Rust traits in `src-tauri/src/platform/`:
-  - `CaptureBackend`
-  - `OverlayController`
+- OS-dependent shell controls live behind Rust traits in `apps/desktop/src-tauri/src/platform/`:
+  - `OverlayController` (click-through, topmost, `WDA_EXCLUDEFROMCAPTURE` on Windows)
   - `HotkeyManager`
-  - `NativeOcrBackend` (optional capability; returns unavailable on Linux)
-  - `SecretStore`
+- OS-dependent capture, native OCR, and keyring adapters live behind Python protocols in `apps/engine/` (`CaptureSource`, optional `WindowsNativeOcr`, and `SecretStore` via `keyring`). If a platform capture path (such as Wayland PipeWire) proves cleaner through a tiny native helper, `CaptureSource` can receive frames from it without changing downstream stages.
 - Linux implementations allow full daily development, pipeline testing, OCR benchmarking, and UI iteration on Wayland.
-- Windows implementations are written alongside Linux behind `#[cfg(target_os = "windows")]` and continuously verified via Windows cross-compilation / GitHub Actions Windows CI builds before interactive testing on a Windows VM or hardware.
+- Windows implementations are maintained behind `#[cfg(target_os = "windows")]` (shell) and OS-checked Python adapters (engine), continuously verified via GitHub Actions Windows CI before interactive testing on a Windows VM or hardware.
 
 ---
 
@@ -57,7 +55,7 @@ The frontend manages dedicated Tauri windows so each display mode fits its use c
 
 ### Screen and window capture
 
-- Uses **Windows Graphics Capture (`Windows.Graphics.Capture`)** via Rust WinRT bindings (`windows-rs` / `windows-capture`).
+- Uses **Windows Graphics Capture (`Windows.Graphics.Capture`)** or equivalent compositor-safe capture (`windows-capture` / `dxcam`) from the Python capture adapter.
 - Captures monitors or specific application windows directly from the GPU compositor at low CPU overhead, including hardware-accelerated borderless games and emulators.
 - Frame cropping happens in memory using normalized frame coordinates so DPI scaling (100%, 125%, 150%, 200%) and window resizing stay aligned.
 
@@ -80,7 +78,7 @@ Wayland enforces strict window isolation: clients cannot read other windows' pix
 
 ### Capture on Wayland
 
-- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus (via `ashpd`) combined with PipeWire stream consumption into in-memory frames.
+- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus combined with PipeWire stream consumption (via GStreamer `pipewiresrc` in Python or a thin native capture bridge if needed) into in-memory frames.
 - Monitor capture is the baseline everywhere; single-window capture and portal session restore tokens are used wherever the active compositor supports them.
 - Cancelling, denying, or losing a portal stream cleanly pauses the session and lets the user reconnect without restarting.
 
