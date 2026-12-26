@@ -53,12 +53,20 @@ export function OverlayView() {
     return null;
   }
 
-  const { blocks, style, click_through: isLocked } = payload;
+  const {
+    blocks,
+    style,
+    click_through: isLocked,
+    fullscreen,
+    frame_width: frameWidth,
+    frame_height: frameHeight,
+  } = payload;
   const laidOutBoxes = layoutOverlayBoxes(blocks);
+  const sizeLabel = frameWidth && frameHeight ? `${frameWidth}×${frameHeight}` : `${size.width}×${size.height}`;
 
   return (
     <div
-      className={style.show_outlines && !isLocked ? "overlay-canvas show-frame" : "overlay-canvas"}
+      className={isLocked ? "overlay-canvas" : "overlay-canvas is-unlocked"}
       role="region"
       aria-label="In-Place translation overlay"
     >
@@ -66,8 +74,28 @@ export function OverlayView() {
       {!isLocked && (
         <div className="overlay-drag-bar" data-tauri-drag-region>
           <span data-tauri-drag-region>
-            ToucanTL Overlay · Drag to align · Esc to hide
+            Align frame ({sizeLabel}) · Drag to position
           </span>
+          {frameWidth && frameHeight && (
+            <button
+              type="button"
+              className="overlay-hide-btn"
+              onClick={() => {
+                invoke("fit_overlay_to_source").catch(() => {});
+              }}
+            >
+              Fit Source
+            </button>
+          )}
+          <button
+            type="button"
+            className="overlay-hide-btn"
+            onClick={() => {
+              invoke("set_overlay_fullscreen", { enabled: !fullscreen }).catch(() => {});
+            }}
+          >
+            {fullscreen ? "Exit Full" : "Fill Monitor"}
+          </button>
           <button
             type="button"
             className="overlay-hide-btn"

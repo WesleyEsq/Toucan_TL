@@ -136,6 +136,37 @@ html[data-window="overlay"] #root {
   gap: 10px;
 }
 
+.header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background-color: var(--tt-rail);
+  border: 1px solid var(--tt-border);
+  color: var(--tt-text-muted);
+  font-size: 0.8125rem;
+}
+
+.error-banner {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-radius: 5px;
+  background-color: var(--tt-surface-raised);
+  border: 1px solid var(--tt-danger);
+  color: var(--tt-danger);
+  font-size: 0.875rem;
+}
+
 .brand-dot {
   display: inline-block;
   width: 10px;
@@ -276,8 +307,9 @@ input[type="checkbox"] {
   background: transparent;
 }
 
+.overlay-canvas.is-unlocked,
 .overlay-canvas.show-frame {
-  border: 1.5px dashed var(--tt-accent);
+  border: 1.5px solid var(--tt-accent);
 }
 
 .overlay-drag-bar {

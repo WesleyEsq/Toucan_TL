@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import statistics
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -20,23 +22,37 @@ _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
 def run_stdio_loop(stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
-    """Run the persistent NDJSON server loop until `shutdown` or stdin EOF."""
-    dispatcher = StdioDispatcher()
-    # Emit a single ready event on stdout so the Tauri supervisor knows the pipe is live.
-    ready_event = {
-        "event": "engine_ready",
-        "payload": dispatcher.status_snapshot().to_dict(),
-    }
-    stdout.write(json.dumps(ready_event, separators=(",", ":")) + "\n")
-    stdout.flush()
+    """Run the persistent async NDJSON server loop until `shutdown` or stdin EOF."""
+    return asyncio.run(_run_stdio_loop_async(stdin, stdout, stderr))
 
-    for raw_line in stdin:
+
+async def _run_stdio_loop_async(stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
+    write_lock = threading.Lock()
+
+    def write_json(obj: dict[str, Any]) -> None:
+        encoded = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with write_lock:
+            stdout.write(encoded)
+            stdout.flush()
+
+    def emit_event(event: str, payload: dict[str, Any]) -> None:
+        write_json({"event": event, "payload": payload})
+
+    dispatcher = StdioDispatcher(emit_event=emit_event)
+    # Emit a single ready event on stdout so the Tauri supervisor knows the pipe is live.
+    emit_event("engine_ready", dispatcher.status_snapshot().to_dict())
+
+    loop = asyncio.get_running_loop()
+    while True:
+        raw_line = await loop.run_in_executor(None, stdin.readline)
+        if not raw_line:
+            await dispatcher.handle_line_async(json.dumps({"id": None, "method": "shutdown"}))
+            break
         line = raw_line.strip()
         if not line:
             continue
-        response = dispatcher.handle_line(line)
-        stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
-        stdout.flush()
+        response = await dispatcher.handle_line_async(line)
+        write_json(response)
         if dispatcher.should_exit:
             break
 

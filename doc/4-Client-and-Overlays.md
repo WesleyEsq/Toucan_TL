@@ -93,7 +93,15 @@ Wayland enforces strict window isolation: clients cannot read other windows' pix
 Because Wayland does not offer an equivalent to `WDA_EXCLUDEFROMCAPTURE`:
 
 - For on-demand Hotkey Snip, ToucanTL hides its own overlay/selector briefly before snapping the frame, then renders results.
-- For continuous monitor capture, ToucanTL supports single-window capture (which excludes the lens), second-monitor placement, non-overlapping crop warnings, and translation-echo suppression (ignoring OCR output matching currently displayed translations).
+- For continuous capture, selecting **Window Capture** (not Entire Screen) in the `xdg-desktop-portal` dialog keeps ToucanTL's overlay outside the captured framebuffer completely. Full-monitor capture on Wayland still requires second-monitor placement, non-overlapping crop warnings, or translation-echo suppression.
+
+### Verified KDE Plasma Wayland findings (Phase 1)
+
+Live testing on KDE Plasma Wayland (with `dbus-fast` + GStreamer `pipewiresrc` at 3 FPS) established the baseline constraints:
+
+- **Works cleanly:** True window transparency (no black/white backdrop), single portal permission prompt per session, dynamic self-framed PPM `P6` stream reading across resizes, auto-sizing the overlay to `PhysicalSize(frame_width, frame_height)`, click-through chrome hiding, and clean subprocess exit on `stdin` EOF.
+- **Confirmed Wayland limits:** Compositors do not expose another window's `(x, y)` coordinates or reliably let apps reposition overlays onto a second monitor automatically. Users drag the unlocked Amber alignment frame onto the shared window once (or use **Fill Monitor** for fullscreen capture on the target monitor). Windows (Phase 3) resolves this automatically via `GetWindowRect` and `EnumDisplayMonitors`.
+- **Menu ergonomics takeaway:** The control window should stay minimal and tuck out of the way (minimize / tray mode) once watching or locked, and future polish should add explicit multi-monitor awareness.
 
 ---
 

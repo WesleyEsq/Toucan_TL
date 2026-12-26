@@ -1,4 +1,6 @@
-//! Persistent NDJSON stdio protocol types for supervising `toucantl-engine serve`.
+//! Persistent NDJSON stdio protocol types and subprocess supervisor for `toucantl-engine serve`.
+
+pub mod supervisor;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

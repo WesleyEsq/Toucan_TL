@@ -2,19 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from toucantl_engine import __version__
 from toucantl_engine.core.errors import EngineError
+from toucantl_engine.core.frame_gate import FrameGate, FrameGateConfig
 from toucantl_engine.core.types import (
+    CaptureFrame,
+    ErrorState,
     IdleState,
+    LanguageCode,
+    OcrBlock,
+    PausedState,
     SessionId,
     SessionState,
+    WaitingPermissionState,
+    WatchingState,
     serialize_session_state,
 )
+from toucantl_engine.core.watch_loop import LatestFrameSlot, WatchCoordinator
+
+EventSink = Callable[[str, dict[str, Any]], None]
 
 
 @dataclass
@@ -40,10 +53,16 @@ class EngineStatus:
 class StdioDispatcher:
     """Handles newline-delimited JSON commands for `toucantl-engine serve`."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, emit_event: EventSink | None = None) -> None:
         self._session_id: SessionId = SessionId(1)
         self._session_state: SessionState = IdleState()
         self._should_exit: bool = False
+        self._ocr_backend: str = "not_configured"
+        self._emit_event: EventSink = emit_event if emit_event is not None else _noop_emit
+        self._watch_stop: asyncio.Event | None = None
+        self._watch_tasks: list[asyncio.Task[None]] = []
+        self._active_stream: Any = None
+        self._ocr_engine: Any = None
 
     @property
     def should_exit(self) -> bool:
@@ -56,11 +75,21 @@ class StdioDispatcher:
             python_version=py,
             session_id=self._session_id,
             session_state=self._session_state,
-            ocr_backend="not_configured",
+            ocr_backend=self._ocr_backend,
+        )
+
+    def _set_state(self, state: SessionState) -> None:
+        self._session_state = state
+        self._emit_event(
+            "session_updated",
+            {
+                "session_id": int(self._session_id),
+                "session_state": serialize_session_state(state),
+            },
         )
 
     def handle_line(self, raw_line: str) -> dict[str, Any]:
-        """Parse one NDJSON request line and return a serializable response envelope."""
+        """Parse one NDJSON request line synchronously (for ping/status/shutdown & tests)."""
         try:
             payload = json.loads(raw_line)
         except json.JSONDecodeError as exc:
@@ -75,13 +104,45 @@ class StdioDispatcher:
             return _error_response(req_id, "invalid_request", "missing string field 'method'")
 
         try:
-            result = self._dispatch(method, payload.get("params"))
+            result = self._dispatch_sync(method, payload.get("params"))
         except EngineError as exc:
             return _error_response(req_id, exc.code, str(exc))
 
         return {"id": req_id, "ok": True, "result": result}
 
-    def _dispatch(self, method: str, _params: Any) -> dict[str, Any]:
+    async def handle_line_async(self, raw_line: str) -> dict[str, Any]:
+        """Parse and dispatch one NDJSON line, supporting async `start_watch`/`stop_watch`."""
+        try:
+            payload = json.loads(raw_line)
+        except json.JSONDecodeError as exc:
+            return _error_response(None, "invalid_json", f"malformed JSON request: {exc.msg}")
+
+        if not isinstance(payload, dict):
+            return _error_response(None, "invalid_request", "request must be a JSON object")
+
+        req_id = payload.get("id")
+        method = payload.get("method")
+        params = payload.get("params")
+        if not isinstance(method, str) or not method:
+            return _error_response(req_id, "invalid_request", "missing string field 'method'")
+
+        try:
+            if method == "start_watch":
+                result = await self._start_watch(params if isinstance(params, dict) else {})
+            elif method == "stop_watch":
+                result = await self._stop_watch(reason="user_stopped")
+            elif method == "shutdown":
+                await self._stop_watch(reason="shutdown")
+                self._should_exit = True
+                result = {"shutting_down": True}
+            else:
+                result = self._dispatch_sync(method, params)
+        except EngineError as exc:
+            return _error_response(req_id, exc.code, str(exc))
+
+        return {"id": req_id, "ok": True, "result": result}
+
+    def _dispatch_sync(self, method: str, _params: Any) -> dict[str, Any]:
         if method == "ping":
             return {"pong": True, "version": __version__}
         if method == "get_status":
@@ -90,6 +151,127 @@ class StdioDispatcher:
             self._should_exit = True
             return {"shutting_down": True}
         raise EngineError(f"unknown engine method: {method}", code="unknown_method")
+
+    async def _start_watch(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self._stop_watch(reason="restarting")
+
+        lang_str = str(params.get("lang", "ja"))
+        fps = int(params.get("fps", 3))
+        language = LanguageCode(lang_str)
+        self._session_id = SessionId(int(self._session_id) + 1)
+
+        from toucantl_engine.capture.wayland_portal import WaylandPortalStream
+        from toucantl_engine.ocr.rapidocr_backend import RapidOcrEngine
+
+        if self._ocr_engine is None:
+            self._ocr_engine = await asyncio.to_thread(RapidOcrEngine, language)
+            self._ocr_backend = self._ocr_engine.capabilities.id
+
+        engine = self._ocr_engine
+        slot = LatestFrameSlot()
+        stop_event = asyncio.Event()
+        self._watch_stop = stop_event
+        stream = WaylandPortalStream(fps=fps)
+        self._active_stream = stream
+
+        self._set_state(WaitingPermissionState())
+
+        last_ocr_size: list[int] = [0, 0]
+
+        def run_ocr_with_size(frame: CaptureFrame) -> list[OcrBlock]:
+            last_ocr_size[0] = frame.width
+            last_ocr_size[1] = frame.height
+            return engine.recognize_frame(frame)
+
+        def emit_blocks(blocks: list[OcrBlock]) -> None:
+            payload: dict[str, Any] = {
+                "session_id": int(self._session_id),
+                "blocks": [
+                    {
+                        "id": f"b-{int(self._session_id)}-{idx}",
+                        "text": b.text,
+                        "source_text": b.text,
+                        "bbox": b.bbox.to_dict(),
+                        "orientation": b.orientation.value,
+                        "backdrop_hex": b.backdrop_hex or "#1c1d21",
+                    }
+                    for idx, b in enumerate(blocks)
+                ],
+            }
+            if last_ocr_size[0] > 0 and last_ocr_size[1] > 0:
+                payload["frame_width"] = last_ocr_size[0]
+                payload["frame_height"] = last_ocr_size[1]
+            self._emit_event("overlay_blocks_ready", payload)
+
+        def emit_clear() -> None:
+            self._emit_event(
+                "overlay_blocks_ready",
+                {"session_id": int(self._session_id), "blocks": []},
+            )
+
+        coordinator = WatchCoordinator(
+            gate=FrameGate(FrameGateConfig()),
+            run_ocr=run_ocr_with_size,
+            on_blocks=emit_blocks,
+            on_clear=emit_clear,
+        )
+
+        saw_first_frame = False
+
+        def on_frame(frame: CaptureFrame) -> None:
+            nonlocal saw_first_frame
+            if not saw_first_frame:
+                saw_first_frame = True
+                self._set_state(WatchingState())
+            slot.put(frame)
+
+        async def run_stream() -> None:
+            try:
+                await stream.open_and_stream(on_frame=on_frame, stop_event=stop_event)
+                if not stop_event.is_set():
+                    self._set_state(PausedState(reason="stream_closed"))
+            except EngineError as exc:
+                self._set_state(ErrorState(code=exc.code, message=str(exc)))
+            except Exception as exc:
+                self._set_state(ErrorState(code="stream_error", message=str(exc)))
+            finally:
+                stop_event.set()
+                emit_clear()
+
+        async def run_worker() -> None:
+            await coordinator.run_forever(slot, stop_event)
+
+        self._watch_tasks = [
+            asyncio.create_task(run_stream()),
+            asyncio.create_task(run_worker()),
+        ]
+        return {"started": True, "session_id": int(self._session_id), "fps": fps}
+
+    async def _stop_watch(self, *, reason: str) -> dict[str, Any]:
+        was_active = bool(self._watch_tasks) or self._active_stream is not None
+        if self._watch_stop is not None:
+            self._watch_stop.set()
+        if self._active_stream is not None:
+            await self._active_stream.close()
+            self._active_stream = None
+        for task in self._watch_tasks:
+            task.cancel()
+        if self._watch_tasks:
+            await asyncio.gather(*self._watch_tasks, return_exceptions=True)
+            self._watch_tasks = []
+        self._watch_stop = None
+        if was_active:
+            self._emit_event(
+                "overlay_blocks_ready",
+                {"session_id": int(self._session_id), "blocks": []},
+            )
+            if reason != "restarting" and reason != "shutdown":
+                self._set_state(PausedState(reason=reason))
+        return {"stopped": True, "reason": reason}
+
+
+def _noop_emit(_event: str, _payload: dict[str, Any]) -> None:
+    pass
 
 
 def _error_response(req_id: Any, code: str, message: str) -> dict[str, Any]:

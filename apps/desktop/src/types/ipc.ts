@@ -59,6 +59,9 @@ export interface OverlayStatePayload {
   visible: boolean;
   click_through: boolean;
   always_on_top: boolean;
+  fullscreen: boolean;
+  frame_width: number | null;
+  frame_height: number | null;
   preset_id: string;
   blocks: OverlayBlock[];
   style: OverlayStyle;

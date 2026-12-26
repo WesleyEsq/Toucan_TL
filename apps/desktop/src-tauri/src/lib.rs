@@ -11,22 +11,27 @@ pub mod sidecar;
 use std::sync::{Arc, Mutex};
 
 use commands::{
-    get_app_status, get_overlay_state, publish_overlay_state, set_overlay_always_on_top,
-    set_overlay_click_through, set_overlay_visible, AppState, OverlayStatePayload,
+    fit_overlay_to_source, get_app_status, get_overlay_state, minimize_main_window,
+    publish_overlay_state, set_overlay_always_on_top, set_overlay_click_through,
+    set_overlay_fullscreen, set_overlay_visible, start_stream_watch, stop_stream_watch, AppState,
+    OverlayStatePayload,
 };
 use platform::create_platform_bundle;
-use sidecar::EngineStatus;
+use sidecar::supervisor::EngineSupervisor;
+use tauri::RunEvent;
 
 /// Builds and launches the Tauri desktop application.
 pub fn run() {
     let platform = create_platform_bundle();
+    let supervisor = Arc::new(EngineSupervisor::default());
+    let exit_supervisor = Arc::clone(&supervisor);
     let state = AppState {
         platform: Arc::new(platform),
-        engine_status: EngineStatus::Stopped,
+        supervisor,
         overlay_state: Mutex::new(OverlayStatePayload::default()),
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_app_status,
@@ -34,8 +39,19 @@ pub fn run() {
             publish_overlay_state,
             set_overlay_visible,
             set_overlay_click_through,
-            set_overlay_always_on_top
+            set_overlay_always_on_top,
+            set_overlay_fullscreen,
+            fit_overlay_to_source,
+            minimize_main_window,
+            start_stream_watch,
+            stop_stream_watch
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run ToucanTL Tauri application");
+        .build(tauri::generate_context!())
+        .expect("failed to build ToucanTL Tauri application");
+
+    app.run(move |_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            exit_supervisor.shutdown();
+        }
+    });
 }

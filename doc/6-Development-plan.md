@@ -1,6 +1,6 @@
 # Development plan
 
-Status: Phase 0 complete (migrated to Tauri v2 shell + persistent Python stdio CLI); preparing Phase 1. ToucanTL is built in sequential phases so each milestone produces a usable, tested system rather than disconnected parts. The desktop application is completed and validated with users first; the managed Cloud API Gateway follows in Phase 4 once real client usage justifies cloud infrastructure.
+Status: Phase 1 complete (OCR, In-Place Overlay, and Wayland streaming capture proven end to end); ready for Phase 2 (translation providers and session ordering). ToucanTL is built in sequential phases so each milestone produces a usable, tested system rather than disconnected parts. The desktop application is completed and validated with users first; the managed Cloud API Gateway follows in Phase 4 once real client usage justifies cloud infrastructure.
 
 ---
 
@@ -12,15 +12,21 @@ Status: Phase 0 complete (migrated to Tauri v2 shell + persistent Python stdio C
 
 ---
 
-## Phase 1: Prove the riskiest technical assumptions (3 spikes)
+## Phase 1: Prove the riskiest technical assumptions (complete)
 
-Because active development runs on Linux Wayland while Windows is the primary user platform, prove the three core visual-pipeline bottlenecks one spike at a time before building polish:
+Because active development runs on Linux Wayland while Windows is the primary user platform, all three core visual-pipeline bottlenecks were prototyped and verified on KDE Plasma Wayland before building polish:
 
-1. **Spike 1 — Local Python ONNX OCR & box detection:** Implement pure geometry/sorting/border-color sampling helpers plus `TextDetector` + `TextRecognizer` using PaddleOCR/RapidOCR ONNX models (`onnxruntime`), and benchmark latency, RAM usage, bounding-box accuracy, reading order, and horizontal/vertical CJK support via `toucantl-engine ocr` / `bench`. Also evaluate where local OCR is enough vs. where opt-in Vision LLMs are needed for stylized manga.
-2. **Spike 2 — In-Place Bounding-Box Overlay on KDE Wayland:** Verify Tauri v2 transparent overlay windows, In-Place Bounding-Box rendering first (noting Wayland On-Demand Snip vs. Continuous Watch constraints), and DPI scaling behavior on the reference Linux desktop following [9-UI-Design-Direction.md](9-UI-Design-Direction.md).
-3. **Spike 3 — Linux Wayland Screen Capture:** Implement `xdg-desktop-portal` ScreenCast + PipeWire capture returning in-memory frames and connect Capture → OCR Boxes → In-Place Overlay end to end on Linux.
+1. **Spike 1 — Local Python ONNX OCR & box detection (done):** Implemented pure geometry, reading-order sorting, interior-mode color sampling, confidence/noise filtering, furigana cover-up masking, and line/bubble merging behind `rapidocr` + `onnxruntime` (`PP-OCRv6_det_small` + `PP-OCRv6_rec_small`, 31 MB bundled offline, zero PyTorch). Benchmarked across 8 real screenshots (VNs, PC-98, NES pixel RPG, 3DS sliders, B&W and color manga spreads).
+2. **Spike 2 — In-Place Bounding-Box Overlay on KDE Wayland (done):** Confirmed true transparent Tauri v2 overlay windows on KWin Wayland, validated all 8 screenshots visually with real composited PNGs, added collision-clamped horizontal reflow, 100% solid flat fills, chrome-free click-through lock, always-on-top, source-size auto-fit, and **Fill Monitor**.
+3. **Spike 3 — Linux Wayland Screen Capture & Sidecar Bridge (done):** Wired `xdg-desktop-portal` ScreenCast (`dbus-fast`) + GStreamer `pipewiresrc` (3 FPS, self-framed PPM `P6`) → drop-never-queue `FrameGate` → persistent async NDJSON `toucantl-engine serve` supervised by Tauri Rust. Verified findings are logged in [4-Client-and-Overlays.md](4-Client-and-Overlays.md).
 
-Record baseline hardware benchmarks (CPU, RAM, capture-to-OCR latency) to set concrete release budgets.
+### Recorded Phase 1 baseline (CPU only, Linux dev host)
+
+- **Bundled model footprint:** ~31 MB (`PP-OCRv6_det_small.onnx` 9.5 MB + `PP-OCRv6_rec_small.onnx` 21 MB).
+- **Cold load:** ~610–745 ms.
+- **Peak RSS memory:** ~225–328 MB (Python + ONNX Runtime + OpenCV headless).
+- **Warm OCR latency (p50):** 129 ms (`retro_rpg_menu`) to 367 ms (`manga_spread`).
+- **Capture gating:** 3 FPS stream with `32×18` thumbnail diff (`0.02` change, `0.18` scene-clear, `2` settle frames, 256-entry LRU text cache).
 
 ---
 
