@@ -1,11 +1,8 @@
-"""OpenAI-compatible Chat Completions adapter (Ollama, LM Studio, llama-server, BYOK clouds)."""
+"""OpenAI-compatible Chat Completions adapter over a single persistent httpx HTTP/2 pool."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import urllib.error
-import urllib.request
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlparse
@@ -44,8 +41,25 @@ def is_loopback_url(base_url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"}
 
 
+def _create_httpx_client(timeout_s: float) -> Any:
+    try:
+        import httpx  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ProviderError(
+            "HTTP translation requires `httpx`. Install with `pip install -e '.[translate]'`.",
+            code="provider_dependency_missing",
+        ) from exc
+
+    limits = httpx.Limits(max_keepalive_connections=4, max_connections=8)
+    try:
+        return httpx.AsyncClient(http2=True, timeout=timeout_s, limits=limits)
+    except ImportError:
+        # Fallback cleanly to HTTP/1.1 keep-alive pooling if the optional `h2` package is absent.
+        return httpx.AsyncClient(http2=False, timeout=timeout_s, limits=limits)
+
+
 class OpenAiCompatProvider:
-    """TranslationProvider speaking `/v1/chat/completions` over pooled httpx (or urllib)."""
+    """TranslationProvider speaking `/v1/chat/completions` over a persistent httpx pool."""
 
     def __init__(
         self,
@@ -54,7 +68,7 @@ class OpenAiCompatProvider:
         base_url: str,
         model: str,
         api_key: SecretString | None = None,
-        timeout_s: float = 20.0,
+        timeout_s: float = 15.0,
         post_json: PostJsonFn | None = None,
     ) -> None:
         trimmed_model = model.strip()
@@ -85,7 +99,7 @@ class OpenAiCompatProvider:
         return self._endpoint
 
     async def aclose(self) -> None:
-        """Close pooled HTTP connections when owned by this adapter."""
+        """Close the persistent HTTP connection pool owned by this adapter."""
         if self._httpx_client is not None:
             client = self._httpx_client
             self._httpx_client = None
@@ -137,57 +151,21 @@ class OpenAiCompatProvider:
         if self._custom_post is not None:
             return await self._custom_post(self._endpoint, headers, body, self._timeout_s)
 
-        httpx_mod = _try_import_httpx()
-        if httpx_mod is not None:
-            if self._httpx_client is None:
-                self._httpx_client = httpx_mod.AsyncClient(timeout=self._timeout_s)
-            try:
-                resp = await self._httpx_client.post(self._endpoint, headers=headers, json=body)
-                return int(resp.status_code), resp.text
-            except httpx_mod.TimeoutException as exc:
-                raise ProviderError("translation request timed out", code="timeout") from exc
-            except httpx_mod.HTTPError as exc:
-                raise ProviderError(
-                    f"unable to reach translation server: {type(exc).__name__}",
-                    code="network_error",
-                ) from exc
+        if self._httpx_client is None:
+            self._httpx_client = _create_httpx_client(self._timeout_s)
 
-        return await asyncio.to_thread(
-            _urllib_post_json, self._endpoint, headers, body, self._timeout_s
-        )
-
-
-def _try_import_httpx() -> Any | None:
-    try:
         import httpx  # type: ignore[import-not-found]
-    except ImportError:
-        return None
-    return httpx
 
-
-def _urllib_post_json(
-    url: str,
-    headers: dict[str, str],
-    body: dict[str, Any],
-    timeout_s: float,
-) -> tuple[int, str]:
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            return int(resp.status), resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        body_text = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        return int(exc.code), body_text
-    except TimeoutError as exc:
-        raise ProviderError("translation request timed out", code="timeout") from exc
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
+        try:
+            resp = await self._httpx_client.post(self._endpoint, headers=headers, json=body)
+            return int(resp.status_code), resp.text
+        except httpx.TimeoutException as exc:
             raise ProviderError("translation request timed out", code="timeout") from exc
-        raise ProviderError(
-            "unable to reach translation server",
-            code="network_error",
-        ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"unable to reach translation server: {type(exc).__name__}",
+                code="network_error",
+            ) from exc
 
 
 def _raise_for_status(status_code: int) -> None:

@@ -123,7 +123,8 @@ def sample_border_hex(frame: CaptureFrame, bbox: NormalizedRect, pad_px: int = 2
     dominant quantized color bucket avoids dark speech-bubble outlines and wooden frames.
     """
     w, h = frame.width, frame.height
-    expected = w * h * 4
+    bpp = frame.format.bytes_per_pixel
+    expected = w * h * bpp
     if w <= 0 or h <= 0 or len(frame.data) < expected:
         return "#1c1d21"
 
@@ -143,7 +144,7 @@ def sample_border_hex(frame: CaptureFrame, bbox: NormalizedRect, pad_px: int = 2
     for py in range(y0, y1 + 1, stride_y):
         row_off = py * w
         for px in range(x0, x1 + 1, stride_x):
-            idx = (row_off + px) * 4
+            idx = (row_off + px) * bpp
             if is_bgra:
                 b, g, r = data[idx], data[idx + 1], data[idx + 2]
             else:

@@ -45,10 +45,11 @@ def _import_ocr_deps() -> tuple[Any, Any, Any]:
 
 
 def _frame_to_bgr_array(np: Any, frame: CaptureFrame) -> Any:
-    arr = np.frombuffer(frame.data, dtype=np.uint8).reshape((frame.height, frame.width, 4))
+    bpp = frame.format.bytes_per_pixel
+    arr = np.frombuffer(frame.data, dtype=np.uint8).reshape((frame.height, frame.width, bpp))
     if frame.format == PixelFormat.BGRA8:
         return arr[:, :, :3].copy()
-    # Convert RGBA -> BGR for OpenCV/RapidOCR conventions.
+    # Convert RGB/RGBA -> BGR for OpenCV/RapidOCR conventions.
     return arr[:, :, [2, 1, 0]].copy()
 
 

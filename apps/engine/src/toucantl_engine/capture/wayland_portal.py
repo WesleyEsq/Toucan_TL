@@ -80,7 +80,7 @@ def parse_portal_stream_target(props: dict[str, Any] | None) -> CaptureTarget:
 
 
 def read_ppm_frame(stream: Any) -> CaptureFrame | None:
-    """Read one binary PPM (`P6`) frame from a blocking stream into an RGBA8 `CaptureFrame`.
+    """Read one binary PPM (`P6`) frame directly into a zero-copy `RGB8` `CaptureFrame`.
 
     Returns `None` cleanly on EOF. Raises `CaptureError` on malformed headers.
     """
@@ -118,13 +118,12 @@ def read_ppm_frame(stream: Any) -> CaptureFrame | None:
     if len(rgb) < expected_rgb:
         return None
 
-    rgba = _rgb_to_rgba(rgb, width * height)
     return CaptureFrame(
         width=width,
         height=height,
-        format=PixelFormat.RGBA8,
+        format=PixelFormat.RGB8,
         timestamp_ms=time.monotonic_ns() // 1_000_000,
-        data=rgba,
+        data=rgb,
     )
 
 
@@ -138,15 +137,6 @@ def _read_exact(stream: Any, size: int) -> bytes:
         chunks.append(chunk)
         remaining -= len(chunk)
     return b"".join(chunks)
-
-
-def _rgb_to_rgba(rgb: bytes, pixel_count: int) -> bytes:
-    out = bytearray(pixel_count * 4)
-    out[0::4] = rgb[0::3]
-    out[1::4] = rgb[1::3]
-    out[2::4] = rgb[2::3]
-    out[3::4] = b"\xff" * pixel_count
-    return bytes(out)
 
 
 def _import_dbus() -> tuple[Any, Any, Any, Any]:
@@ -164,8 +154,8 @@ def _import_dbus() -> tuple[Any, Any, Any, Any]:
 class WaylandPortalStream:
     """Owns one `xdg-desktop-portal` ScreenCast session + throttled GStreamer PipeWire reader."""
 
-    def __init__(self, *, fps: int = 3) -> None:
-        self._fps = max(1, min(10, fps))
+    def __init__(self, *, fps: int = 10) -> None:
+        self._fps = max(1, min(15, fps))
         self._bus: Any = None
         self._session_path: str | None = None
         self._gst_proc: Any = None

@@ -1,4 +1,4 @@
-"""Bounded async translation session with stability debouncing and newest-line priority."""
+"""Bounded async translation session with partial caching and newest-line priority."""
 
 from __future__ import annotations
 
@@ -60,13 +60,24 @@ class TranslatedBatch:
     usage: UsageReport
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingWork:
+    session_id: SessionId
+    seq_id: SeqId
+    fingerprint: str
+    all_blocks: tuple[OcrBlock, ...]
+    cached_hits: tuple[str | None, ...]
+    miss_indices: tuple[int, ...]
+    miss_blocks: tuple[OcrBlock, ...]
+
+
 def blocks_fingerprint(blocks: Sequence[OcrBlock]) -> str:
     """Normalized structural key used for stability checks and duplicate suppression."""
     return "\x1f".join(normalize_text_key(b.text) for b in blocks)
 
 
 class TranslationSession:
-    """Coordinates OCR blocks -> stability gate -> LRU cache -> bounded TranslationProvider."""
+    """Coordinates OCR blocks -> stability -> partial LRU cache -> TranslationProvider."""
 
     def __init__(
         self,
@@ -96,7 +107,7 @@ class TranslationSession:
         self._candidate_fp: str | None = None
         self._candidate_since_ms: int = 0
 
-        self._pending: tuple[SessionId, SeqId, str, tuple[OcrBlock, ...]] | None = None
+        self._pending: _PendingWork | None = None
         self._in_flight_task: asyncio.Task[None] | None = None
         self._worker_task: asyncio.Task[None] | None = None
 
@@ -179,12 +190,14 @@ class TranslationSession:
         if self._provider is None:
             return False
 
-        # Try cache first so static/revisited lines never burn API quota or wait in line.
+        # Partial per-block cache lookup: resolve cached hits immediately and only send misses.
         scope = self._config.cache_scope
-        cached_texts: list[str | None] = [self._cache.get(b.text, scope=scope) for b in block_tuple]
-        if all(t is not None for t in cached_texts):
+        cached_hits = tuple(self._cache.get(b.text, scope=scope) for b in block_tuple)
+        miss_indices = tuple(idx for idx, hit in enumerate(cached_hits) if hit is None)
+
+        if not miss_indices:
             seq_id = self._allocate_seq_id()
-            resolved = tuple(t for t in cached_texts if t is not None)
+            resolved = tuple(hit for hit in cached_hits if hit is not None)
             self._last_displayed_seq_id = int(seq_id)
             self._last_displayed_fp = fp
             self._on_translated(
@@ -199,7 +212,16 @@ class TranslationSession:
             return True
 
         seq_id = self._allocate_seq_id()
-        self._pending = (self._session_id, seq_id, fp, block_tuple)
+        miss_blocks = tuple(block_tuple[idx] for idx in miss_indices)
+        self._pending = _PendingWork(
+            session_id=self._session_id,
+            seq_id=seq_id,
+            fingerprint=fp,
+            all_blocks=block_tuple,
+            cached_hits=cached_hits,
+            miss_indices=miss_indices,
+            miss_blocks=miss_blocks,
+        )
 
         # Newest-line priority: cancel obsolete in-flight task when provider supports it.
         if (
@@ -240,19 +262,21 @@ class TranslationSession:
 
     async def _drain_loop(self) -> None:
         while self._pending is not None:
-            session_id, seq_id, fp, blocks = self._pending
+            work = self._pending
             self._pending = None
             provider = self._provider
             config = self._config
-            if provider is None or session_id != self._session_id:
+            if provider is None or work.session_id != self._session_id:
                 continue
 
-            self._in_flight_fp = fp
+            self._in_flight_fp = work.fingerprint
             if self._on_translating is not None:
-                self._on_translating(session_id, seq_id)
+                self._on_translating(work.session_id, work.seq_id)
 
             task = asyncio.create_task(
-                self._translate_with_retry(provider, config, session_id, seq_id, blocks)
+                self._translate_with_retry(
+                    provider, config, work.session_id, work.seq_id, work.miss_blocks
+                )
             )
             self._in_flight_task = task
             try:
@@ -260,20 +284,20 @@ class TranslationSession:
             except asyncio.CancelledError:
                 continue
             except ProviderError as exc:
-                if session_id == self._session_id and self._on_error is not None:
-                    self._on_error(session_id, exc.code, str(exc))
+                if work.session_id == self._session_id and self._on_error is not None:
+                    self._on_error(work.session_id, exc.code, str(exc))
                 continue
             except Exception as exc:
-                if session_id == self._session_id and self._on_error is not None:
-                    self._on_error(session_id, "provider_error", str(exc))
+                if work.session_id == self._session_id and self._on_error is not None:
+                    self._on_error(work.session_id, "provider_error", str(exc))
                 continue
             finally:
                 if self._in_flight_task is task:
                     self._in_flight_task = None
-                if self._in_flight_fp == fp:
+                if self._in_flight_fp == work.fingerprint:
                     self._in_flight_fp = None
 
-            self._accept_result(result, config, fp, blocks)
+            self._accept_result(result, config, work)
 
     async def _translate_with_retry(
         self,
@@ -306,15 +330,14 @@ class TranslationSession:
         self,
         result: TranslationResult,
         config: TranslationSessionConfig,
-        fp: str,
-        blocks: tuple[OcrBlock, ...],
+        work: _PendingWork,
     ) -> None:
         # Stale-response rejection: drop anything from an old session or older seq_id.
         if result.session_id != self._session_id:
             return
         if int(result.seq_id) <= self._last_displayed_seq_id:
             return
-        if len(result.translated_blocks) != len(blocks):
+        if len(result.translated_blocks) != len(work.miss_blocks):
             if self._on_error is not None:
                 self._on_error(
                     self._session_id,
@@ -324,18 +347,23 @@ class TranslationSession:
             return
 
         scope = config.cache_scope
-        for block, translated in zip(blocks, result.translated_blocks, strict=True):
+        merged = list(work.cached_hits)
+        for miss_idx, block, translated in zip(
+            work.miss_indices, work.miss_blocks, result.translated_blocks, strict=True
+        ):
             self._cache.put(block.text, translated, scope=scope)
+            merged[miss_idx] = translated
 
+        resolved = tuple(t if t is not None else "" for t in merged)
         self._last_displayed_seq_id = int(result.seq_id)
-        self._last_displayed_fp = fp
+        self._last_displayed_fp = work.fingerprint
         with contextlib.suppress(Exception):
             self._on_translated(
                 TranslatedBatch(
                     session_id=result.session_id,
                     seq_id=result.seq_id,
-                    blocks=blocks,
-                    translated_texts=result.translated_blocks,
+                    blocks=work.all_blocks,
+                    translated_texts=resolved,
                     usage=result.usage,
                 )
             )

@@ -276,7 +276,7 @@ function MainControlWindow() {
                 runAction(() =>
                   isWatching
                     ? invoke("stop_stream_watch")
-                    : invoke("start_stream_watch", { lang: streamLang, fps: 3 }),
+                    : invoke("start_stream_watch", { lang: streamLang, fps: 10 }),
                 )
               }
             >

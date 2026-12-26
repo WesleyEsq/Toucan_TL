@@ -70,7 +70,7 @@ Capture Stream (10 FPS PipeWire / WGC) OR On-Demand Hotkey Snip
 
 ### Pipeline invariants
 
-- **Warm lifetime, zero per-frame cold starts:** Heavy resources initialize once on startup or provider switch and stay warm across frames: ONNX OCR models in RAM, the active `CTranslate2` INT8 NMT translator + tokenizer in system RAM (zero VRAM, capped CPU `intra_threads`), or a single persistent `httpx.AsyncClient(http2=True)` socket pool (sending `keep_alive` to Ollama so local LLMs never silently unload mid-session).
+- **Warm lifetime, zero per-frame cold starts:** Heavy resources initialize once on startup or provider switch and stay warm across frames: ONNX OCR models in RAM, the active `CTranslate2` INT8 NMT translator + tokenizer in system RAM (zero VRAM, capped CPU `intra_threads`), or a single persistent `httpx.AsyncClient(http2=True)` socket pool (users running Ollama can set `OLLAMA_KEEP_ALIVE` on their server to avoid idle unloads on `/v1/chat/completions`).
 - **Source-agnostic translation requests:** `TranslationSession` accepts normalized text-block requests (not raw screenshots, except when a Vision-capable adapter is explicitly chosen). This lets future document/PDF parsers feed the exact same session and glossary layer.
 - **Partial per-block caching:** `TranslationSession` resolves cached OCR blocks in under 1 ms and dispatches only uncached blocks to the active provider before merging results in original reading order—cutting latency and token spend on menus and partially updated HUDs.
 - **Non-blocking async execution:** CPU-bound OCR inference, `CTranslate2` decoding, and image diffing run via `asyncio.to_thread()` so cancellation and control commands stay responsive.

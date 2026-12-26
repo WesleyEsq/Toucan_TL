@@ -27,7 +27,12 @@ def _solid_frame(
     fmt: PixelFormat = PixelFormat.RGBA8,
 ) -> CaptureFrame:
     r, g, b, a = rgba
-    pixel = bytes((r, g, b, a)) if fmt == PixelFormat.RGBA8 else bytes((b, g, r, a))
+    if fmt == PixelFormat.RGB8:
+        pixel = bytes((r, g, b))
+    elif fmt == PixelFormat.RGBA8:
+        pixel = bytes((r, g, b, a))
+    else:
+        pixel = bytes((b, g, r, a))
     return CaptureFrame(
         width=width, height=height, format=fmt, timestamp_ms=0, data=pixel * (width * height)
     )
@@ -91,10 +96,13 @@ class GeometryTest(unittest.TestCase):
             ["right-col-top", "right-col-bottom", "mid-col", "left-col"],
         )
 
-    def test_sample_border_hex_reads_background_around_box_for_rgba_and_bgra(self) -> None:
+    def test_sample_border_hex_reads_background_around_box_for_rgb_rgba_and_bgra(self) -> None:
         rgba_frame = _solid_frame(40, 40, (240, 244, 248, 255), PixelFormat.RGBA8)
         rect = NormalizedRect(0.25, 0.25, 0.5, 0.5)
         self.assertEqual(sample_border_hex(rgba_frame, rect), "#f0f4f8")
+
+        rgb_frame = _solid_frame(40, 40, (240, 244, 248, 255), PixelFormat.RGB8)
+        self.assertEqual(sample_border_hex(rgb_frame, rect), "#f0f4f8")
 
         bgra_frame = _solid_frame(40, 40, (28, 34, 48, 255), PixelFormat.BGRA8)
         self.assertEqual(sample_border_hex(bgra_frame, rect), "#1c2230")

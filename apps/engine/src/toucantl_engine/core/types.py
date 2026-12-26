@@ -89,6 +89,11 @@ class NormalizedRect:
 class PixelFormat(StrEnum):
     BGRA8 = "bgra8"
     RGBA8 = "rgba8"
+    RGB8 = "rgb8"
+
+    @property
+    def bytes_per_pixel(self) -> int:
+        return 3 if self == PixelFormat.RGB8 else 4
 
 
 @dataclass(frozen=True, slots=True)

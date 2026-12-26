@@ -205,6 +205,30 @@ class TranslationSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outputs), 3)
         self.assertTrue(outputs[2].usage.cache_hit)
 
+    async def test_partial_cache_hit_sends_only_uncached_blocks_and_preserves_order(self) -> None:
+        provider = _FakeProvider()
+        outputs: list[TranslatedBatch] = []
+        session = TranslationSession(
+            provider=provider,
+            config=_config(),
+            on_translated=outputs.append,
+        )
+
+        # First screen caches menu items A and B.
+        await session.submit_blocks([_block("アイテム"), _block("装備")])
+        await session.wait_idle()
+
+        # Second screen keeps A and B but inserts a new description C in the middle.
+        await session.submit_blocks([_block("アイテム"), _block("回復薬"), _block("装備")])
+        await session.wait_idle()
+
+        self.assertEqual(len(provider.calls), 2)
+        self.assertEqual([b.text for b in provider.calls[1].blocks], ["回復薬"])
+        self.assertEqual(
+            outputs[1].translated_texts,
+            ("EN:アイテム", "EN:回復薬", "EN:装備"),
+        )
+
     async def test_bounded_retry_recovers_from_transient_timeout(self) -> None:
         provider = _FakeProvider(fail_times=1, fail_code="timeout")
         outputs: list[TranslatedBatch] = []

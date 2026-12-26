@@ -19,13 +19,13 @@ class GateAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class FrameGateConfig:
-    """Universal gating thresholds tuned for a slow 2-4 FPS capture stream."""
+    """Universal gating thresholds tuned for a 10 FPS capture stream (~200 ms settle)."""
 
     thumb_width: int = 32
     thumb_height: int = 18
     change_threshold: float = 0.02
     scene_clear_threshold: float = 0.18
-    settle_frames: int = 2
+    settle_frames: int = 3
 
 
 def compute_thumbnail(
@@ -34,9 +34,10 @@ def compute_thumbnail(
     grid_w: int = 32,
     grid_h: int = 18,
 ) -> bytes:
-    """Sample a tiny grayscale thumbnail directly from raw RGBA8/BGRA8 bytes."""
+    """Sample a tiny grayscale thumbnail directly from raw RGB8/RGBA8/BGRA8 bytes."""
     w, h = frame.width, frame.height
-    if w <= 0 or h <= 0 or len(frame.data) < w * h * 4:
+    bpp = frame.format.bytes_per_pixel
+    if w <= 0 or h <= 0 or len(frame.data) < w * h * bpp:
         return b""
 
     tw = max(1, min(grid_w, w))
@@ -51,7 +52,7 @@ def compute_thumbnail(
         row_off = sy * w
         for tx in range(tw):
             sx = (tx * w) // tw
-            idx = (row_off + sx) * 4
+            idx = (row_off + sx) * bpp
             if is_bgra:
                 b, g, r = data[idx], data[idx + 1], data[idx + 2]
             else:

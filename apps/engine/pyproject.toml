@@ -20,7 +20,7 @@ wayland = [
   "dbus-fast>=2.24",
 ]
 translate = [
-  "httpx>=0.27",
+  "httpx[http2]>=0.27",
   "keyring>=25.0",
 ]
 dev = [

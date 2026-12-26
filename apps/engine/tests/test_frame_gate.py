@@ -24,7 +24,12 @@ def _solid_frame(
     fmt: PixelFormat = PixelFormat.RGBA8,
     timestamp_ms: int = 0,
 ) -> CaptureFrame:
-    px = bytes((r, g, b, 255)) if fmt == PixelFormat.RGBA8 else bytes((b, g, r, 255))
+    if fmt == PixelFormat.RGB8:
+        px = bytes((r, g, b))
+    elif fmt == PixelFormat.RGBA8:
+        px = bytes((r, g, b, 255))
+    else:
+        px = bytes((b, g, r, 255))
     return CaptureFrame(
         width=width,
         height=height,
@@ -35,13 +40,16 @@ def _solid_frame(
 
 
 class FrameGateTest(unittest.TestCase):
-    def test_thumbnail_diff_is_zero_for_identical_frames_and_matches_rgba_bgra(self) -> None:
+    def test_thumbnail_diff_is_zero_for_identical_frames_and_matches_rgb_rgba_bgra(self) -> None:
         a = compute_thumbnail(_solid_frame(120, 80, 40, fmt=PixelFormat.RGBA8))
         b = compute_thumbnail(_solid_frame(120, 80, 40, fmt=PixelFormat.BGRA8))
+        rgb = compute_thumbnail(_solid_frame(120, 80, 40, fmt=PixelFormat.RGB8))
         c = compute_thumbnail(_solid_frame(200, 200, 200, fmt=PixelFormat.RGBA8))
 
         self.assertAlmostEqual(thumbnail_diff(a, b), 0.0, places=4)
+        self.assertAlmostEqual(thumbnail_diff(a, rgb), 0.0, places=4)
         self.assertGreater(thumbnail_diff(a, c), 0.25)
+        self.assertEqual(FrameGateConfig().settle_frames, 3)
 
     def test_first_frame_processes_then_static_frames_skip(self) -> None:
         gate = FrameGate(
