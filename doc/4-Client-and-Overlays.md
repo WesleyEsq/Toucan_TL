@@ -78,7 +78,7 @@ Wayland enforces strict window isolation: clients cannot read other windows' pix
 
 ### Capture on Wayland
 
-- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus combined with PipeWire stream consumption (via GStreamer `pipewiresrc` in Python or a thin native capture bridge if needed) into in-memory frames.
+- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus via pure-Python `dbus-fast`, passing the PipeWire FD to `gst-launch-1.0 pipewiresrc ! videorate (3 FPS) ! pnmenc` for self-framed lossless binary `P6` frames across dynamic window resizes.
 - Monitor capture is the baseline everywhere; single-window capture and portal session restore tokens are used wherever the active compositor supports them.
 - Cancelling, denying, or losing a portal stream cleanly pauses the session and lets the user reconnect without restarting.
 
@@ -100,7 +100,7 @@ Because Wayland does not offer an equivalent to `WDA_EXCLUDEFROMCAPTURE`:
 Live testing on KDE Plasma Wayland (with `dbus-fast` + GStreamer `pipewiresrc` at 3 FPS) established the baseline constraints:
 
 - **Works cleanly:** True window transparency (no black/white backdrop), single portal permission prompt per session, dynamic self-framed PPM `P6` stream reading across resizes, auto-sizing the overlay to `PhysicalSize(frame_width, frame_height)`, click-through chrome hiding, and clean subprocess exit on `stdin` EOF.
-- **Confirmed Wayland limits:** Compositors do not expose another window's `(x, y)` coordinates or reliably let apps reposition overlays onto a second monitor automatically. Users drag the unlocked Amber alignment frame onto the shared window once (or use **Fill Monitor** for fullscreen capture on the target monitor). Windows (Phase 3) resolves this automatically via `GetWindowRect` and `EnumDisplayMonitors`.
+- **Confirmed Wayland limits:** Compositors do not expose another window's `(x, y)` coordinates or reliably let apps reposition overlays onto a second monitor automatically. Users drag the unlocked Amber alignment frame onto the shared window once (or use **Fill Monitor** for fullscreen capture on the target monitor). Windows (Milestone 3) resolves this automatically via `GetWindowRect` and `EnumDisplayMonitors`.
 - **Menu ergonomics takeaway:** The control window should stay minimal and tuck out of the way (minimize / tray mode) once watching or locked, and future polish should add explicit multi-monitor awareness.
 
 ---

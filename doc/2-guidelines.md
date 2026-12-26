@@ -14,7 +14,7 @@ Keep desktop shell changes (`apps/desktop/`), Python engine changes (`apps/engin
 
 ## 2. Python engine guidelines (`apps/engine/`)
 
-- **Separate pure core logic from OS and I/O adapters:** Pipeline gating, coordinate geometry, reading-order sorting, border-color sampling, text stability, session sequencing, prompt assembly, and context bounds belong in `core/` with zero OS APIs or network calls.
+- **Separate pure core logic from OS and I/O adapters:** Pipeline gating, coordinate geometry, reading-order sorting, interior-mode color sampling, OCR post-processing, text stability, session sequencing, prompt assembly, and context bounds belong in `core/` with zero OS APIs or network calls.
 - **Use Pythonic structural ports (`typing.Protocol`):** Define lightweight protocols (`CaptureSource`, `TextDetector`, `TextRecognizer`, `OcrPipeline`, `TranslationProvider`, `GlossaryRepository`, `SecretStore`, `Clock`) instead of heavy ABC inheritance trees. Keep OS-specific capture or native OCR adapters inside dedicated adapter modules.
 - **Keep the CLI and stdio transport thin:** `cli/` parses subcommands (`serve`, `ocr`, `bench`) and delegates to services. In persistent `serve` mode, read newline-delimited JSON commands on `stdin`, write JSON responses/events on `stdout`, and send all diagnostics strictly to `stderr` so protocol framing is never corrupted.
 - **Never block the `asyncio` event loop:** Run CPU-bound OCR inference, image diffing, and decoding inside `asyncio.to_thread()` (or a bounded worker executor) so cancellation and UI events stay responsive.

@@ -52,7 +52,7 @@ Each window serves a different moment in the user's workflow and should be style
 The hero display mode across manga pages, RPG menus, HUDs, and game dialogue:
 
 - Remains completely invisible until a snip or active translation renders.
-- Draws each translated block over its source rectangle with a flat backdrop sampled from surrounding border colors so output reads like clean lettering rather than floating sticky notes.
+- Draws each translated block over its source rectangle with a 100% solid flat default backdrop estimated via quantized interior-mode color sampling (avoiding dark speech-bubble borders and wooden frames), paired with collision-clamped horizontal reflow so narrow vertical manga strips never overlap adjacent bubbles or faces.
 - Keeps dismissal lightweight and unobtrusive (matching the `Escape` safety requirement in `UI-OVR-3`).
 - On Windows, supports both On-Demand Snip and Continuous Watch cleanly via `WDA_EXCLUDEFROMCAPTURE`. On Linux Wayland, On-Demand Snip hides the overlay before capturing; Continuous Watch requires extra care (single-window capture, hide/rescan, or echo suppression) due to compositor limits documented in [4-Client-and-Overlays.md](4-Client-and-Overlays.md).
 

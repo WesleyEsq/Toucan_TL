@@ -1,6 +1,6 @@
 # Testing strategy
 
-Status: planning. This document defines how the ToucanTL desktop client and future Cloud API Gateway are verified so regressions are caught early without slowing down iteration.
+Status: active baseline (Milestone 1 verified; Milestone 2+ planned). This document defines how the ToucanTL desktop client and future Cloud API Gateway are verified so regressions are caught early without slowing down iteration.
 
 ---
 
@@ -8,7 +8,7 @@ Status: planning. This document defines how the ToucanTL desktop client and futu
 
 Testing is embedded into day-to-day development using a three-track Hybrid TDD workflow rather than applying rigid test-first rules to OS windowing or CSS pixels:
 
-1. **Strict TDD (Red → Green → Refactor) for `apps/engine/core/` and Gateway business logic:** Write failing unit tests first for frame diffing, coordinate normalization, reading-order sorting, border-color sampling, text-stability debouncing, sequence/stale rejection, context deduplication, prompt framing, and Phase 2 credit ledger atomicity. Because `core/` has zero OS or network I/O, the offline test suite completes in under a second.
+1. **Strict TDD (Red → Green → Refactor) for `apps/engine/core/` and Gateway business logic:** Write failing unit tests first for frame diffing, coordinate normalization, reading-order sorting, interior-mode color sampling, furigana cover-up masking, bubble merging, text-stability debouncing, sequence/stale rejection, context deduplication, prompt framing, and Phase 2 credit ledger atomicity. Because `core/` has zero OS or network I/O, the offline test suite completes in under a second.
 2. **Contract tests alongside every Adapter:** Whenever adding a translation provider (`OpenAiCompat`, `Gemini`, `DeepSeek`, `ToucanGateway`), OCR stage (`TextDetector`/`TextRecognizer`), or stdio protocol command, pair it with deterministic mock-HTTP (`respx`/`httpx.MockTransport`) or fixture-based contract tests covering happy paths, streaming/cancellation, timeouts, HTTP 429 rate limits, malformed JSON, and offline errors.
 3. **Spike → Lock → Checklist for OS Capture and UI Overlays:** Prototype OS-specific capture (PipeWire, `Windows.Graphics.Capture`), overlay window flags, and CSS bounding-box layouts directly on the real desktop first, then lock the adapter boundary with fake-backed integration tests and add a verification item to the manual OS checklist below.
 
@@ -34,7 +34,7 @@ Testing is embedded into day-to-day development using a three-track Hybrid TDD w
 
 Pure logic with no OS I/O or network:
 
-- Image-diff thresholds, normalized crop coordinate math, reading-order sorting, border-color sampling, and aspect-ratio resize detection.
+- Image-diff thresholds, normalized crop coordinate math, reading-order sorting, interior-mode color sampling, furigana cover-up masking, bubble merging, collision-clamped overlay reflow, and PPM `P6` stream parsing.
 - Text stability windows, punctuation-jitter deduplication, and translation-echo suppression.
 - `TranslationSession` ordering: newest-line priority, single waiting slot replacement, monotonic sequence IDs, stale-response rejection, and config-change invalidation.
 - Context window caps, backlog/repeated-line deduplication, glossary injection, and untrusted-text prompt framing.
@@ -80,7 +80,7 @@ Treat model quality separately from CI pass/fail tests using a small, versioned 
 
 ---
 
-## 4. Cloud API Gateway verification (Phase 4)
+## 4. Cloud API Gateway verification (Phase 2 / Milestone 4)
 
 Before opening the managed gateway to real users:
 

@@ -26,7 +26,7 @@ Status: active baseline. This document specifies screen and window capture, capt
 
 - **CAP-7 (Self-OCR prevention):** The application must prevent OCR feedback loops from reading its own overlays:
   - On Windows: overlay windows must set `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` so Windows Graphics Capture excludes ToucanTL overlays automatically, enabling safe In-Place Bounding-Box Overlays.
-  - On Linux Wayland: On-Demand Hotkey Snip must hide ToucanTL overlays/selectors before snapping a frame; Continuous Watch must support single-window capture, second-monitor placement, overlap warnings, and translation-echo suppression.
+  - On Linux Wayland: On-Demand Hotkey Snip must hide ToucanTL overlays/selectors before snapping a frame; Continuous Watch prioritizes **Window Capture** (keeping the overlay outside the captured framebuffer completely), with second-monitor placement, overlap warnings, and translation-echo suppression as fallbacks for full-monitor capture.
 
 ---
 
@@ -37,7 +37,7 @@ Status: active baseline. This document specifies screen and window capture, capt
 - **OCR-2 (Composable text detection and recognition):** Local OCR must separate box/bubble detection (`TextDetector`) and text recognition (`TextRecognizer`) behind a unified `OcrPipeline` accepting an in-memory cropped image and source language, returning ordered text blocks with text content, normalized bounding box `(x, y, w, h)`, orientation (horizontal/vertical), and confidence score where available.
 
 - **OCR-3 (Tiered OCR engines):** The engine must support selecting from available OCR backends according to platform and capability:
-  - **Cross-platform ONNX OCR (`onnxruntime` in Python):** Lightweight exported CJK detection and recognition models (such as PaddleOCR/RapidOCR PP-OCRv4/v5, with room for dedicated manga bubble detectors such as `comic-text-detector`) supporting horizontal and vertical Japanese, Korean, and Chinese text without bundling PyTorch or CUDA.
+  - **Cross-platform ONNX OCR (`onnxruntime` in Python):** Lightweight bundled **`PP-OCRv6` small** (~31 MB offline for Japanese, Chinese, and English) plus **`PP-OCRv5`** for Korean (with room for dedicated manga bubble detectors such as `comic-text-detector`) supporting horizontal and vertical text without bundling PyTorch or CUDA.
   - **Windows Native OCR (`Windows.Media.Ocr`):** Available automatically on Windows 10/11 with zero additional model download.
   - **Opt-In Vision-LLM Bypass:** When enabled by the user on a Vision-capable translation provider (cloud BYOK or local VLM via Ollama/LM Studio), skips local text recognition and sends cropped images directly for combined reading and translation.
 

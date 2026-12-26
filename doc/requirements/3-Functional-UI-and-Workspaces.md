@@ -33,7 +33,7 @@ Status: active baseline. This document specifies the Tauri v2 Web UI across its 
 
 ## 3. Overlay modes (`UI-OVR`)
 
-- **UI-OVR-1 (In-Place Bounding-Box Overlay — primary default):** A transparent click-through overlay aligned to the captured monitor/window that renders translated text boxes directly over detected OCR block coordinates `(x, y, w, h)` using legible flat backdrops sampled from surrounding box borders and automatic text fitting.
+- **UI-OVR-1 (In-Place Bounding-Box Overlay — primary default):** A transparent click-through overlay aligned to the captured monitor/window that renders translated text boxes directly over detected OCR block coordinates `(x, y, w, h)` using 100% solid flat default backdrops from quantized interior-mode sampling, collision-clamped horizontal reflow, and automatic text fitting.
 
 - **UI-OVR-2 (Floating Subtitle Lens — secondary / optional):** A minimal, frameless, resizable, translucent window showing the current translated dialogue (with optional source text toggle), configurable font size, background opacity, and plain high-contrast text styling for users who prefer fixed-position subtitles.
 

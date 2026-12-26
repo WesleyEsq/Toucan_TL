@@ -10,7 +10,7 @@ ToucanTL is split into two loosely coupled systems, with the desktop client itse
 
 1. **ToucanTL Desktop Application (Phase 1):**
    - **Tauri v2 Desktop Shell (`apps/desktop/`):** React + TypeScript Web UI for all windows (In-Place Bounding-Box Overlay, Main Control Window, Side Panel, optional Subtitle Lens, setup wizard) paired with a focused Rust host that handles OS windowing flags (`WS_EX_TRANSPARENT`, `WDA_EXCLUDEFROMCAPTURE`), global hotkeys, and supervising the Python engine subprocess.
-   - **Python Engine CLI (`apps/engine/`):** Owns screen capture, frame gating, text/bubble detection, OCR, border-color sampling, session ordering, translation providers (BYOK, local OpenAI-compatible servers, opt-in Vision LLMs), rolling context, SQLite glossaries, and OS keyring access.
+   - **Python Engine CLI (`apps/engine/`):** Owns screen capture, universal frame gating, text/bubble detection, OCR and post-processing, interior-mode color sampling, session ordering, translation providers (BYOK, local OpenAI-compatible servers, opt-in Vision LLMs), rolling context, SQLite glossaries, and OS keyring access.
 
 2. **ToucanTL Cloud API Gateway (Phase 2):** An independent, containerized backend service that authenticates users, enforces free-tier rate limits or credit balances, caches safe repeat translations, and proxies requests to upstream translation/LLM providers.
 
@@ -27,7 +27,7 @@ The desktop client never requires the Cloud Gateway to function. From the Python
   - `src-tauri/src/sidecar/`: Process supervisor that spawns `toucantl-engine serve`, forwards typed NDJSON commands to `stdin`, relays `stdout` events to Tauri windows, and ensures clean shutdown on exit.
   - `src-tauri/src/commands/`: Thin Tauri IPC command handlers for OS window actions and engine bridge calls.
 - `apps/engine/`: Python 3.12+ engine package and CLI (`toucantl-engine`).
-  - `src/toucantl_engine/core/`: Pure domain types, state machine, coordinate geometry, reading-order sorting, border-color sampling, image-diff/text-stability gates, `TranslationSession`, context/glossary rules, and prompt assembly.
+  - `src/toucantl_engine/core/`: Pure domain types, state machine, coordinate geometry, reading-order sorting, interior-mode color sampling, OCR post-processing (noise filter, furigana cover-up masking, bubble merging), `FrameGate`/`LatestFrameSlot`, `BoundedTextCache`, `TranslationSession`, context/glossary rules, and prompt assembly.
   - `src/toucantl_engine/capture/`: `CaptureSource` protocol and OS capture adapters.
   - `src/toucantl_engine/ocr/`: Split `TextDetector` and `TextRecognizer` protocols composed into `OcrPipeline`, plus ONNX model management.
   - `src/toucantl_engine/providers/`: `TranslationProvider` adapters (BYOK LLMs, local OpenAI-compatible servers, traditional MT, Vision LLMs, and Phase 2 Gateway client).
@@ -54,16 +54,17 @@ Rather than cold-booting Python on each translation (which would pay 1–3 secon
 Inside `apps/engine/`, the pipeline runs as an **async, bounded, event-driven workflow** with strict backpressure:
 
 ```
-Capture Trigger (Hotkey Snip OR Continuous Region Watch)
-  -> CaptureSource (in-memory BGRA/RGBA frame)
-  -> Crop & Image-Diff Gate (drop unchanged frames in continuous mode)
+Capture Stream (3 FPS PipeWire / WGC) OR On-Demand Hotkey Snip
+  -> CaptureSource (in-memory RGBA/BGRA frame)
+  -> LatestFrameSlot (drop-never-queue overwrite mailbox)
+  -> FrameGate (32x18 thumbnail diff, scene-clear, 2-frame settle wait)
   -> OcrPipeline: TextDetector (boxes/bubbles) -> TextRecognizer (text + confidence)
      [OR Vision-LLM bypass when opt-in Vision mode is active]
-  -> Border-Color Sampler & Reading-Order Sorter (feeds In-Place Overlay)
-  -> Text Stability & Dedup Gate (continuous mode only)
-  -> TranslationSession (session_id, seq_id, single waiting slot, cancellation)
+  -> OCR Post-Processing (confidence/noise filter, furigana cover-up mask, bubble merge)
+  -> Interior-Mode Color Sampler & Reading-Order Sorter
+  -> BoundedTextCache (256-entry LRU) -> TranslationSession (session_id, seq_id, cancellation)
   -> TranslationProvider (BYOK / Local Server / Local MT / Managed Gateway)
-  -> NDJSON stdout event -> Tauri Relay -> Overlay / Side Panel Renderer
+  -> NDJSON stdout event -> Tauri Relay -> Collision-Clamped In-Place Overlay Renderer
 ```
 
 ### Pipeline invariants
@@ -83,7 +84,7 @@ Because In-Place Bounding-Box Overlay is the primary display mode, OCR is modele
 
 1. **Text / Bubble Detection (`TextDetector`):** Finds normalized `(x, y, w, h)` regions and orientation. Baseline uses PaddleOCR/RapidOCR DBNet (`.onnx` via `onnxruntime`), with room to plug in manga-specific bubble detectors (such as `comic-text-detector`) without touching recognition or overlays.
 2. **Text Recognition (`TextRecognizer`):** Reads text inside detected regions:
-   - **Cross-platform ONNX (`onnxruntime`):** PaddleOCR/RapidOCR CJK recognition models (PP-OCRv4/v5) as the fast, free local baseline for menus, HUDs, and crisp text.
+   - **Cross-platform ONNX (`onnxruntime`):** `rapidocr` using bundled **`PP-OCRv6` small** models (~31 MB offline for Japanese, Chinese, and English) and **`PP-OCRv5`** for Korean as the fast, free local baseline for games, retro/3DS UI, menus, and crisp text.
    - **Windows Native OCR (`Windows.Media.Ocr`):** Zero-download baseline on Windows 10/11.
    - **Opt-In Vision-LLM Mode:** Sends only the user-selected cropped image (or detected bubble crops) to a multimodal cloud API or local VLM (e.g., Ollama) for stylized manga fonts, furigana, and complex HUDs where lightweight local OCR falls short.
 
@@ -93,7 +94,7 @@ Because In-Place Bounding-Box Overlay is the primary display mode, OCR is modele
 
 - **Capability-based `TranslationProvider` protocol:** Advertises supported language pairs, context/glossary support, Vision input support, streaming, cancellation, and usage reporting mode (tokens, characters, credits, local estimate, or unavailable).
 - **Supported categories:** BYOK Cloud LLMs (OpenAI-compatible, Gemini, DeepSeek) via pooled `httpx.AsyncClient`, external local OpenAI-compatible servers (Ollama, LM Studio, `llama-server`), traditional MT, opt-in Vision LLMs, and the Phase 2 Managed Gateway.
-- **Storage & credentials:** Settings, profiles, and user-confirmed glossaries live in local OS app-data directories via stdlib `sqlite3` and JSON/TOML configs. API keys and gateway tokens live exclusively in OS-backed keychains (Windows Credential Manager, Linux SecretService/KWallet) via Python's `keyring` behind a `SecretStore` protocol.
+- **Storage & credentials:** Durable profiles, user-confirmed glossaries, and optional local cache/history live in **`toucantl.db`** (stdlib `sqlite3` in WAL mode, foreign keys and busy timeout enabled, owned exclusively by the Python engine—never accessed directly by Rust). Simple user preferences live in **`settings.json`** using atomic temp-file + `os.replace()` writes. API keys and gateway tokens live exclusively in OS-backed keychains (Windows Credential Manager, Linux SecretService/KWallet) via Python's `keyring` behind a `SecretStore` protocol.
 - **Two-part bounded context:** Session-scoped rolling dialogue window (fixed cap, clearable independently) paired with user-confirmed durable glossary entries (models never autonomously mutate durable facts).
 
 ---
@@ -104,7 +105,7 @@ ToucanTL uses pragmatic, Pythonic patterns in `apps/engine/` alongside a focused
 
 1. **Hexagonal Architecture (`typing.Protocol`):** `core/` defines lightweight structural protocols (`CaptureSource`, `TextDetector`, `TextRecognizer`, `TranslationProvider`, `GlossaryRepository`, `SecretStore`, `Clock`) so OS, ONNX, HTTP, and SQLite adapters swap cleanly and test offline with trivial fakes.
 2. **Explicit State Machines (Tagged Unions):** Model `SessionState` (`idle`, `waiting_permission`, `watching`, `snipping`, `translating`, `paused`, `error`) as immutable tagged state records so invalid state combinations cannot be constructed.
-3. **Bounded Latest-Wins Async Pipeline:** Use single-slot overwrite semantics, `asyncio.Task.cancel()`, and `asyncio.to_thread()` for CPU work so slow OCR or network stalls never grow memory unboundedly.
+3. **Bounded Latest-Wins Async Pipeline:** Combine `LatestFrameSlot` + `FrameGate` (drop-never-queue, thumbnail diff, settle gate, scene-clear), `asyncio.Task.cancel()`, and `asyncio.to_thread()` for CPU work so slow OCR or network stalls never grow memory unboundedly.
 4. **Composable Strategy + Capabilities:** Split `TextDetector` and `TextRecognizer` alongside capability-advertising `TranslationProvider` adapters so callers never branch on vendor names.
 5. **Unidirectional Command / Event Flow over Stdio:** Tauri sends narrow NDJSON commands to Python's `stdin`; Python emits immutable state/overlay events on `stdout` that Tauri broadcasts to all UI windows.
 6. **Lightweight Domain Types:** Use zero-cost `typing.NewType` for IDs (`SessionId`, `SeqId`) and validated value objects only where invariants matter (`NormalizedRect` in `[0.0, 1.0]`, `LanguageCode`, redacted `SecretString`, and `CreditMicros` integer accounting in Phase 2).

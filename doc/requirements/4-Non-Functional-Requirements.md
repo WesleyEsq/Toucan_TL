@@ -20,11 +20,11 @@ ToucanTL uses WCAG 2 principles as practical desktop guidance without claiming f
 
 ## 2. Performance and resource budgets (`NFR-PERF`)
 
-- **NFR-PERF-1 (Recorded reference benchmarks):** Concrete numeric targets for startup time, idle CPU/RAM, capture-to-OCR latency, and end-to-end p50/p95 latency must be measured during Phase 1 on reference hardware and tracked as release gates thereafter.
+- **NFR-PERF-1 (Recorded reference benchmarks):** Baseline startup/model-load time, peak RSS memory, and OCR latency measured in Milestone 1 on the Linux dev host are recorded in [6-Development-plan.md](../6-Development-plan.md) and tracked as release gates thereafter.
 
 - **NFR-PERF-2 (Near-zero idle overhead):** When the watched region is static, image-diff gating must prevent OCR and translation calls so CPU/GPU usage stays minimal and zero cloud API quota or credits are spent.
 
-- **NFR-PERF-3 (Lean client footprint):** The desktop bundle (Tauri v2 shell using OS WebView2 / WebKitGTK + lean onedir Python engine using `onnxruntime` and lightweight imaging libraries) must avoid bundling full browser engines, PyTorch/CUDA, or embedded LLM runtimes so installer size stays reasonable (~100–150 MB excluding optional downloaded ONNX OCR models).
+- **NFR-PERF-3 (Lean client footprint):** The desktop bundle (Tauri v2 shell using OS WebView2 / WebKitGTK + lean onedir Python engine using `onnxruntime` and lightweight imaging libraries) must avoid bundling full browser engines, PyTorch/CUDA, or embedded LLM runtimes so installer size stays reasonable (~100–150 MB; runtime RSS baseline in Milestone 1 is ~225–330 MB with ONNX models warm in memory).
 
 - **NFR-PERF-4 (Bounded memory under load):** Rapidly changing screens or slow provider responses must never cause unbounded growth in frame buffers, pending queues, or session context memory.
 
