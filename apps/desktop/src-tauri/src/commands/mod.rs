@@ -188,7 +188,9 @@ pub fn start_stream_watch(
     fps: u32,
 ) -> Result<u64, String> {
     let params = serde_json::json!({ "lang": lang, "fps": fps });
-    state.supervisor.send_command(&app, "start_watch", Some(params))
+    state
+        .supervisor
+        .send_command(&app, "start_watch", Some(params))
 }
 
 /// Stops the active Wayland ScreenCast stream and clears live overlay blocks.

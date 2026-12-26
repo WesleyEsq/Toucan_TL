@@ -123,7 +123,12 @@ impl EngineSupervisor {
             .spawn()
             .map_err(|err| {
                 let msg = format!("failed to launch {}: {err}", bin.display());
-                self.set_status(app, EngineStatus::Error { message: msg.clone() });
+                self.set_status(
+                    app,
+                    EngineStatus::Error {
+                        message: msg.clone(),
+                    },
+                );
                 msg
             })?;
 
@@ -176,7 +181,9 @@ impl EngineSupervisor {
                 }
             }
             if let Some(state) = app_handle.try_state::<AppState>() {
-                state.supervisor.set_status(&app_handle, EngineStatus::Stopped);
+                state
+                    .supervisor
+                    .set_status(&app_handle, EngineStatus::Stopped);
             }
         });
 
