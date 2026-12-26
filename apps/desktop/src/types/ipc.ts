@@ -23,6 +23,26 @@ export interface PlatformCapabilities {
   platform: PlatformId;
   overlay_exclude_from_capture: boolean;
   global_hotkeys_supported: boolean;
+  overlay_auto_placement: boolean;
+  window_picker_supported: boolean;
+}
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type CaptureSourceType = "monitor" | "window" | "virtual" | "unknown";
+
+export interface CaptureTarget {
+  source_type: CaptureSourceType;
+  x: number | null;
+  y: number | null;
+  width: number | null;
+  height: number | null;
+  mapping_id: string | null;
 }
 
 export interface AppStatusSnapshot {
@@ -62,6 +82,9 @@ export interface OverlayStatePayload {
   fullscreen: boolean;
   frame_width: number | null;
   frame_height: number | null;
+  target: CaptureTarget | null;
+  target_rect: LogicalRect | null;
+  placement_status: string;
   preset_id: string;
   blocks: OverlayBlock[];
   style: OverlayStyle;

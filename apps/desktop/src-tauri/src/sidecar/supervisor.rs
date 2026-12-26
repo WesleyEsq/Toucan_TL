@@ -10,7 +10,11 @@ use std::thread;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::{AppState, OverlayBlock, OVERLAY_STATE_EVENT, OVERLAY_WINDOW_LABEL};
+use crate::commands::{
+    schedule_auto_place_window, schedule_place_overlay, AppState, OverlayBlock,
+    OVERLAY_STATE_EVENT, OVERLAY_WINDOW_LABEL,
+};
+use crate::platform::CaptureTarget;
 
 use super::{decode_message, encode_request, EngineMessage, EngineRequest, EngineStatus};
 
@@ -259,6 +263,67 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
         "session_updated" => {
             let _ = app.emit(SESSION_UPDATED_EVENT, payload);
         }
+        "capture_source_ready" => {
+            let Some(raw_target) = payload.get("target") else {
+                return;
+            };
+            let Ok(target) = serde_json::from_value::<CaptureTarget>(raw_target.clone()) else {
+                return;
+            };
+
+            let target_rect = target.logical_rect();
+            let can_auto_place = state.platform.capabilities.overlay_auto_placement;
+            let (snapshot, keep_above, target_size) = match state.overlay_state.lock() {
+                Ok(mut guard) => {
+                    guard.target = Some(target.clone());
+                    guard.target_rect = target_rect;
+                    guard.visible = true;
+                    guard.fullscreen = false;
+                    guard.placement_status = if target_rect.is_some() && can_auto_place {
+                        "placed".to_string()
+                    } else if target.source_type == "window" && can_auto_place {
+                        "auto_matching".to_string()
+                    } else {
+                        "manual".to_string()
+                    };
+                    (
+                        guard.clone(),
+                        guard.always_on_top,
+                        target.width.zip(target.height),
+                    )
+                }
+                Err(_) => return,
+            };
+
+            if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+                let _ = window.set_fullscreen(false);
+                if let Some((w, h)) = target_size {
+                    if w > 0 && h > 0 {
+                        let _ = window.set_size(tauri::LogicalSize::new(w as f64, h as f64));
+                    }
+                }
+                let _ = window.show();
+            }
+
+            if can_auto_place {
+                if let Some(rect) = target_rect {
+                    schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+                } else if target.source_type == "window" {
+                    if let Some((w, h)) = target_size {
+                        if w > 0 && h > 0 {
+                            schedule_auto_place_window(
+                                Arc::clone(&state.platform),
+                                w,
+                                h,
+                                keep_above,
+                            );
+                        }
+                    }
+                }
+            }
+
+            let _ = app.emit(OVERLAY_STATE_EVENT, snapshot);
+        }
         "overlay_blocks_ready" => {
             let Some(raw_blocks) = payload.get("blocks") else {
                 return;
@@ -277,31 +342,65 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v > 0);
 
-            let (snapshot, resize_to) = match state.overlay_state.lock() {
-                Ok(mut guard) => {
-                    let size_changed = next_w.is_some()
-                        && next_h.is_some()
-                        && (guard.frame_width != next_w || guard.frame_height != next_h);
-                    if let (Some(w), Some(h)) = (next_w, next_h) {
-                        guard.frame_width = Some(w);
-                        guard.frame_height = Some(h);
+            let can_auto_place = state.platform.capabilities.overlay_auto_placement;
+            let (snapshot, resize_to, retry_window_match, keep_above) =
+                match state.overlay_state.lock() {
+                    Ok(mut guard) => {
+                        let had_frame_size =
+                            guard.frame_width.is_some() && guard.frame_height.is_some();
+                        let size_changed = next_w.is_some()
+                            && next_h.is_some()
+                            && (guard.frame_width != next_w || guard.frame_height != next_h);
+                        if let (Some(w), Some(h)) = (next_w, next_h) {
+                            guard.frame_width = Some(w);
+                            guard.frame_height = Some(h);
+                        }
+                        guard.blocks = blocks;
+                        guard.preset_id = "live_stream".to_string();
+
+                        // Never overwrite an explicitly placed monitor or snapped window rect.
+                        let has_placed_rect = guard.target_rect.is_some();
+                        let has_logical_size = guard
+                            .target
+                            .as_ref()
+                            .is_some_and(|t| t.width.is_some() && t.height.is_some());
+                        let resize = if size_changed
+                            && !guard.fullscreen
+                            && !has_placed_rect
+                            && !has_logical_size
+                        {
+                            next_w.zip(next_h)
+                        } else {
+                            None
+                        };
+
+                        // If portal didn't send window dimensions, attempt one size-based KWin snap
+                        // as soon as the first real frame reveals the captured window's pixel size.
+                        let is_unplaced_window = guard
+                            .target
+                            .as_ref()
+                            .is_some_and(|t| t.source_type == "window")
+                            && !has_placed_rect
+                            && !had_frame_size
+                            && can_auto_place;
+                        let retry_match = if is_unplaced_window {
+                            next_w.zip(next_h)
+                        } else {
+                            None
+                        };
+
+                        (guard.clone(), resize, retry_match, guard.always_on_top)
                     }
-                    guard.blocks = blocks;
-                    guard.preset_id = "live_stream".to_string();
-                    let resize = if size_changed && !guard.fullscreen {
-                        next_w.zip(next_h)
-                    } else {
-                        None
-                    };
-                    (guard.clone(), resize)
-                }
-                Err(_) => return,
-            };
+                    Err(_) => return,
+                };
 
             if let Some((w, h)) = resize_to {
                 if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
                     let _ = window.set_size(tauri::PhysicalSize::new(w, h));
                 }
+            }
+            if let Some((w, h)) = retry_window_match {
+                schedule_auto_place_window(Arc::clone(&state.platform), w, h, keep_above);
             }
             let _ = app.emit(OVERLAY_STATE_EVENT, snapshot);
         }

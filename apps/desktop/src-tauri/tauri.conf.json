@@ -14,8 +14,10 @@
       {
         "label": "main",
         "title": "ToucanTL",
-        "width": 600,
-        "height": 340,
+        "width": 336,
+        "height": 296,
+        "minWidth": 288,
+        "minHeight": 248,
         "resizable": true
       },
       {

@@ -4,7 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { OverlayView } from "./OverlayView";
 import type {
   AppStatusSnapshot,
+  CaptureTarget,
   EngineStatus,
+  LogicalRect,
   OverlayStatePayload,
   SessionState,
 } from "./types/ipc";
@@ -13,36 +15,60 @@ const OVERLAY_EVENT = "overlay_state_updated";
 const ENGINE_STATUS_EVENT = "engine_status_changed";
 const SESSION_EVENT = "session_updated";
 
+type PanelTab = "live" | "overlay";
+
 function formatEngineStatus(status: EngineStatus): string {
   switch (status.kind) {
     case "stopped":
-      return "Stopped";
+      return "Offline";
     case "starting":
       return "Starting…";
     case "ready":
-      return `Ready (v${status.version})`;
+      return "Local OCR";
     case "error":
-      return `Error: ${status.message}`;
+      return "Engine error";
   }
 }
 
-function formatSessionState(state: SessionState): string {
+function formatSessionBadge(state: SessionState): string {
   switch (state.kind) {
     case "idle":
       return "Idle";
     case "waiting_permission":
-      return "Waiting for share dialog…";
+      return "Pick source…";
     case "watching":
       return "Watching";
     case "snipping":
       return "Snipping";
     case "translating":
-      return `Translating (#${state.seq_id})`;
+      return "Translating";
     case "paused":
-      return `Paused (${state.reason})`;
+      return "Paused";
     case "error":
-      return `Error: ${state.message}`;
+      return "Error";
   }
+}
+
+function formatTargetSummary(
+  target: CaptureTarget | null,
+  targetRect: LogicalRect | null,
+  placementStatus: string,
+  frameSize: string | null,
+): string {
+  if (targetRect) {
+    const label = target?.source_type === "monitor" ? "Monitor" : "Window";
+    return `${label} ${targetRect.width}×${targetRect.height} (${targetRect.x}, ${targetRect.y})`;
+  }
+  if (target?.source_type === "window") {
+    if (placementStatus === "auto_matching") {
+      return frameSize ? `Window ${frameSize} · auto-snapping` : "Window · auto-snapping";
+    }
+    return "Window · click Snap to align";
+  }
+  if (target?.source_type === "monitor") {
+    return frameSize ? `Monitor ${frameSize}` : "Monitor selected";
+  }
+  return frameSize ? `Source ${frameSize}` : "No source selected";
 }
 
 function isOverlayWindow(): boolean {
@@ -51,19 +77,26 @@ function isOverlayWindow(): boolean {
 }
 
 function MainControlWindow() {
+  const [tab, setTab] = useState<PanelTab>("live");
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
   const [sessionState, setSessionState] = useState<SessionState>({ kind: "idle" });
   const [liveBlockCount, setLiveBlockCount] = useState(0);
   const [streamLang, setStreamLang] = useState("ja");
   const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+
   const [visible, setVisible] = useState(false);
   const [clickThrough, setClickThrough] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [frameSize, setFrameSize] = useState<string | null>(null);
+  const [target, setTarget] = useState<CaptureTarget | null>(null);
+  const [targetRect, setTargetRect] = useState<LogicalRect | null>(null);
+  const [placementStatus, setPlacementStatus] = useState("none");
 
   const isWatching =
     sessionState.kind === "watching" || sessionState.kind === "waiting_permission";
+  const canPickWindow = status?.capabilities.window_picker_supported ?? false;
 
   useEffect(() => {
     let active = true;
@@ -75,12 +108,32 @@ function MainControlWindow() {
         if (active) setError(String(err));
       });
 
+    invoke<OverlayStatePayload>("get_overlay_state")
+      .then((initial) => {
+        if (!active) return;
+        setVisible(initial.visible);
+        setClickThrough(initial.click_through);
+        setAlwaysOnTop(initial.always_on_top);
+        setFullscreen(initial.fullscreen);
+        setTarget(initial.target);
+        setTargetRect(initial.target_rect);
+        setPlacementStatus(initial.placement_status);
+        setLiveBlockCount(initial.blocks.length);
+        if (initial.frame_width && initial.frame_height) {
+          setFrameSize(`${initial.frame_width}×${initial.frame_height}`);
+        }
+      })
+      .catch(() => {});
+
     const unlistenOverlay = listen<OverlayStatePayload>(OVERLAY_EVENT, (event) => {
       if (!active) return;
       setVisible(event.payload.visible);
       setClickThrough(event.payload.click_through);
       setAlwaysOnTop(event.payload.always_on_top);
       setFullscreen(event.payload.fullscreen);
+      setTarget(event.payload.target);
+      setTargetRect(event.payload.target_rect);
+      setPlacementStatus(event.payload.placement_status);
       setLiveBlockCount(event.payload.blocks.length);
       if (event.payload.frame_width && event.payload.frame_height) {
         setFrameSize(`${event.payload.frame_width}×${event.payload.frame_height}`);
@@ -97,6 +150,9 @@ function MainControlWindow() {
     const unlistenSession = listen<{ session_state: SessionState }>(SESSION_EVENT, (event) => {
       if (!active) return;
       setSessionState(event.payload.session_state);
+      if (event.payload.session_state.kind === "error") {
+        setError(event.payload.session_state.message);
+      }
     });
 
     return () => {
@@ -107,166 +163,212 @@ function MainControlWindow() {
     };
   }, []);
 
-  const handleStartStream = async () => {
+  const runAction = async (fn: () => Promise<unknown>) => {
     setError(null);
     try {
-      await invoke("set_overlay_visible", { visible: true });
-      await invoke("start_stream_watch", { lang: streamLang, fps: 3 });
+      await fn();
     } catch (err: unknown) {
       setError(String(err));
     }
   };
 
-  const handleStopStream = async () => {
+  const handleSnap = async () => {
     setError(null);
-    try {
-      await invoke("stop_stream_watch");
-    } catch (err: unknown) {
-      setError(String(err));
+    if (canPickWindow) {
+      setPicking(true);
+      try {
+        await invoke("snap_overlay_to_picked_window");
+      } catch (err: unknown) {
+        setError(String(err));
+      } finally {
+        setPicking(false);
+      }
+    } else if (targetRect) {
+      await runAction(() => invoke("resnap_overlay"));
+    } else {
+      await runAction(() => invoke("set_overlay_visible", { visible: true }));
     }
   };
 
-  const handleToggleVisible = async () => {
-    setError(null);
-    try {
-      await invoke("set_overlay_visible", { visible: !visible });
-    } catch (err: unknown) {
-      setError(String(err));
-    }
-  };
-
-  const handleToggleClickThrough = async () => {
-    setError(null);
-    try {
-      await invoke("set_overlay_click_through", { enabled: !clickThrough });
-    } catch (err: unknown) {
-      setError(String(err));
-    }
-  };
-
-  const handleToggleAlwaysOnTop = async () => {
-    setError(null);
-    try {
-      await invoke("set_overlay_always_on_top", { enabled: !alwaysOnTop });
-    } catch (err: unknown) {
-      setError(String(err));
-    }
-  };
-
-  const handleToggleFullscreen = async () => {
-    setError(null);
-    try {
-      await invoke("set_overlay_fullscreen", { enabled: !fullscreen });
-    } catch (err: unknown) {
-      setError(String(err));
-    }
-  };
-
-  const handleFitSource = async () => {
-    setError(null);
-    try {
-      await invoke("fit_overlay_to_source");
-    } catch (err: unknown) {
-      setError(String(err));
-    }
-  };
+  const badgeClass =
+    sessionState.kind === "error"
+      ? "badge badge-err"
+      : isWatching
+        ? "badge badge-active"
+        : "badge";
 
   return (
-    <main className="app-shell">
-      <header className="header-bar">
+    <main className="compact-shell">
+      <header className="compact-header">
         <div className="header-row">
           <span className="brand-dot" aria-hidden="true" />
-          <h1 style={{ margin: 0, fontSize: "1.25rem" }}>ToucanTL</h1>
+          <h1 className="brand-title">ToucanTL</h1>
         </div>
-        <span className="badge badge-ok">{formatSessionState(sessionState)}</span>
+        <span className={badgeClass}>{formatSessionBadge(sessionState)}</span>
       </header>
 
-      <section className="panel" aria-label="Live stream capture">
-        <h2>Live Screen Watch</h2>
+      <nav className="panel-tabs" role="tablist" aria-label="Control panels">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "live"}
+          className={tab === "live" ? "panel-tab is-selected" : "panel-tab"}
+          onClick={() => setTab("live")}
+        >
+          Live
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "overlay"}
+          className={tab === "overlay" ? "panel-tab is-selected" : "panel-tab"}
+          onClick={() => setTab("overlay")}
+        >
+          Overlay
+        </button>
+      </nav>
 
-        <div className="controls-row">
-          <button
-            type="button"
-            className={isWatching ? "btn" : "btn btn-primary"}
-            onClick={isWatching ? handleStopStream : handleStartStream}
-          >
-            {isWatching ? "Stop Watch" : "Start Stream Watch"}
-          </button>
-
-          <select
-            className="btn"
-            aria-label="OCR language"
-            value={streamLang}
-            disabled={isWatching}
-            onChange={(e) => setStreamLang(e.target.value)}
-          >
-            <option value="ja">Japanese (ja)</option>
-            <option value="zh">Chinese (zh)</option>
-            <option value="ko">Korean (ko)</option>
-            <option value="en">English (en)</option>
-          </select>
-        </div>
-
-        <div className="controls-row">
-          <button type="button" className="btn" onClick={handleToggleVisible}>
-            {visible ? "Hide Overlay" : "Show Overlay"}
-          </button>
-          <button
-            type="button"
-            className={clickThrough ? "btn btn-active" : "btn"}
-            onClick={handleToggleClickThrough}
-          >
-            {clickThrough ? "Unlock Overlay" : "Lock (Click-Through)"}
-          </button>
-          <button
-            type="button"
-            className={alwaysOnTop ? "btn btn-active" : "btn"}
-            onClick={handleToggleAlwaysOnTop}
-          >
-            {alwaysOnTop ? "Always on Top: ON" : "Always on Top: OFF"}
-          </button>
-          <button
-            type="button"
-            className={fullscreen ? "btn btn-active" : "btn"}
-            onClick={handleToggleFullscreen}
-          >
-            {fullscreen ? "Exit Fill Monitor" : "Fill Monitor"}
-          </button>
-          {frameSize && (
-            <button type="button" className="btn" onClick={handleFitSource}>
-              Fit ({frameSize})
+      {tab === "live" ? (
+        <section className="compact-panel" role="tabpanel" aria-label="Live capture">
+          <div className="primary-row">
+            <button
+              type="button"
+              className={isWatching ? "btn btn-stop" : "btn btn-primary"}
+              onClick={() =>
+                runAction(() =>
+                  isWatching
+                    ? invoke("stop_stream_watch")
+                    : invoke("start_stream_watch", { lang: streamLang, fps: 3 }),
+                )
+              }
+            >
+              {isWatching ? "Stop Watch" : "Start Watch"}
             </button>
-          )}
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              invoke("minimize_main_window").catch((err: unknown) => {
-                setError(String(err));
-              });
-            }}
-          >
-            Minimize
-          </button>
-        </div>
 
-        <p className="small-note">
-          Window capture auto-sizes the Amber overlay frame to match your game/reader—drag it onto the window once, then click <strong>Lock</strong>. Use <strong>Fill Monitor</strong> for fullscreen capture.
+            <select
+              className="btn lang-select"
+              aria-label="OCR language"
+              value={streamLang}
+              disabled={isWatching}
+              onChange={(e) => setStreamLang(e.target.value)}
+            >
+              <option value="ja">JA</option>
+              <option value="zh">ZH</option>
+              <option value="ko">KO</option>
+              <option value="en">EN</option>
+            </select>
+          </div>
+
+          <div className="quick-row">
+            <button
+              type="button"
+              className={clickThrough ? "btn btn-active" : "btn"}
+              onClick={() =>
+                runAction(() =>
+                  invoke("set_overlay_click_through", { enabled: !clickThrough }),
+                )
+              }
+            >
+              {clickThrough ? "Unlock" : "Lock"}
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              disabled={picking}
+              onClick={handleSnap}
+              title={
+                canPickWindow
+                  ? "Click a window to snap the overlay directly onto it"
+                  : "Align the overlay with the target source"
+              }
+            >
+              {picking ? "Click window…" : "Snap"}
+            </button>
+          </div>
+
+          <div className="target-line">
+            <span className="target-label">Target</span>
+            <span className="target-value">
+              {formatTargetSummary(target, targetRect, placementStatus, frameSize)}
+            </span>
+          </div>
+        </section>
+      ) : (
+        <section className="compact-panel" role="tabpanel" aria-label="Overlay options">
+          <div className="setting-row">
+            <span className="setting-label">Overlay visible</span>
+            <button
+              type="button"
+              className={visible ? "btn btn-sm btn-active" : "btn btn-sm"}
+              onClick={() =>
+                runAction(() => invoke("set_overlay_visible", { visible: !visible }))
+              }
+            >
+              {visible ? "On" : "Off"}
+            </button>
+          </div>
+
+          <div className="setting-row">
+            <span className="setting-label">Always on top</span>
+            <button
+              type="button"
+              className={alwaysOnTop ? "btn btn-sm btn-active" : "btn btn-sm"}
+              onClick={() =>
+                runAction(() =>
+                  invoke("set_overlay_always_on_top", { enabled: !alwaysOnTop }),
+                )
+              }
+            >
+              {alwaysOnTop ? "On" : "Off"}
+            </button>
+          </div>
+
+          <div className="setting-row">
+            <span className="setting-label">Fill target monitor</span>
+            <button
+              type="button"
+              className={fullscreen ? "btn btn-sm btn-active" : "btn btn-sm"}
+              onClick={() =>
+                runAction(() =>
+                  invoke("set_overlay_fullscreen", { enabled: !fullscreen }),
+                )
+              }
+            >
+              {fullscreen ? "On" : "Off"}
+            </button>
+          </div>
+
+          <div className="panel-footer-actions">
+            {frameSize && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => runAction(() => invoke("fit_overlay_to_source"))}
+              >
+                Fit ({frameSize})
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => runAction(() => invoke("minimize_main_window"))}
+            >
+              Minimize
+            </button>
+          </div>
+        </section>
+      )}
+
+      {error && (
+        <p role="alert" className="error-banner">
+          {error}
         </p>
+      )}
 
-        {error && (
-          <p role="alert" className="error-banner">
-            {error}
-          </p>
-        )}
-      </section>
-
-      <footer className="status-strip" aria-live="polite">
-        <span>
-          Engine: {status ? formatEngineStatus(status.engine_status) : "Loading…"}
-        </span>
-        <span>Blocks: {liveBlockCount}</span>
-        <span>{frameSize ? `Source: ${frameSize}` : "3 FPS · Local OCR"}</span>
+      <footer className="compact-footer" aria-live="polite">
+        <span>{status ? formatEngineStatus(status.engine_status) : "Loading…"}</span>
+        <span>{liveBlockCount} blocks · 3 FPS</span>
       </footer>
     </main>
   );

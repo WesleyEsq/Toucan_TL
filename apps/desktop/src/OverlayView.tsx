@@ -73,28 +73,17 @@ export function OverlayView() {
       {/* Hide window chrome completely while locked in click-through mode */}
       {!isLocked && (
         <div className="overlay-drag-bar" data-tauri-drag-region>
-          <span data-tauri-drag-region>
-            Align frame ({sizeLabel}) · Drag to position
-          </span>
-          {frameWidth && frameHeight && (
-            <button
-              type="button"
-              className="overlay-hide-btn"
-              onClick={() => {
-                invoke("fit_overlay_to_source").catch(() => {});
-              }}
-            >
-              Fit Source
-            </button>
-          )}
+          <span data-tauri-drag-region>{sizeLabel}</span>
           <button
             type="button"
             className="overlay-hide-btn"
             onClick={() => {
-              invoke("set_overlay_fullscreen", { enabled: !fullscreen }).catch(() => {});
+              invoke("snap_overlay_to_picked_window").catch(() => {
+                invoke("set_overlay_fullscreen", { enabled: !fullscreen }).catch(() => {});
+              });
             }}
           >
-            {fullscreen ? "Exit Full" : "Fill Monitor"}
+            Snap
           </button>
           <button
             type="button"

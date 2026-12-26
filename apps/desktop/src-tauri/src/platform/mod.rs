@@ -18,6 +18,47 @@ pub enum PlatformError {
     Unsupported(&'static str),
     #[error("platform implementation pending: {0}")]
     NotImplemented(&'static str),
+    #[error("action cancelled by user")]
+    Cancelled,
+    #[error("platform command failed: {0}")]
+    Failed(String),
+}
+
+/// Logical desktop coordinates and dimensions for placing the overlay surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogicalRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Geometry metadata emitted by the engine when a capture source is selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureTarget {
+    pub source_type: String,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub mapping_id: Option<String>,
+}
+
+impl CaptureTarget {
+    /// Returns a complete logical rectangle when both position and positive size are known.
+    pub fn logical_rect(&self) -> Option<LogicalRect> {
+        match (self.x, self.y, self.width, self.height) {
+            (Some(x), Some(y), Some(width), Some(height)) if width > 0 && height > 0 => {
+                Some(LogicalRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Identifies the host operating system family.
@@ -35,6 +76,8 @@ pub struct PlatformCapabilities {
     pub platform: PlatformId,
     pub overlay_exclude_from_capture: bool,
     pub global_hotkeys_supported: bool,
+    pub overlay_auto_placement: bool,
+    pub window_picker_supported: bool,
 }
 
 /// Action identifier bound to a global hotkey.
@@ -47,11 +90,35 @@ pub enum HotkeyAction {
     ToggleClickThrough,
 }
 
-/// Native overlay window control port (click-through, topmost, capture exclusion).
+/// Native overlay window control port (click-through, topmost, capture exclusion, placement).
 pub trait OverlayController: Send + Sync {
     fn set_click_through(&self, label: &str, enabled: bool) -> Result<(), PlatformError>;
     fn set_exclude_from_capture(&self, label: &str, enabled: bool) -> Result<(), PlatformError>;
     fn set_visible(&self, label: &str, visible: bool) -> Result<(), PlatformError>;
+    fn place_overlay(
+        &self,
+        _overlay_title: &str,
+        _rect: LogicalRect,
+        _keep_above: bool,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("overlay placement"))
+    }
+    fn auto_place_on_window_size(
+        &self,
+        _overlay_title: &str,
+        _main_title: &str,
+        _width: u32,
+        _height: u32,
+        _keep_above: bool,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("window auto-placement"))
+    }
+    fn set_keep_above(&self, _overlay_title: &str, _enabled: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("keep-above override"))
+    }
+    fn pick_window_rect(&self) -> Result<LogicalRect, PlatformError> {
+        Err(PlatformError::Unsupported("interactive window picker"))
+    }
 }
 
 /// Global hotkey registration port.

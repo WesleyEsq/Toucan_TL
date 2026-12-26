@@ -38,6 +38,8 @@ pub fn build_bundle() -> PlatformBundle {
             platform: PlatformId::Unsupported,
             overlay_exclude_from_capture: false,
             global_hotkeys_supported: false,
+            overlay_auto_placement: false,
+            window_picker_supported: false,
         },
         overlay: Box::new(UnsupportedPlatform),
         hotkeys: Box::new(UnsupportedPlatform),

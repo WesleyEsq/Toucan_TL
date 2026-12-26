@@ -102,6 +102,31 @@ class CaptureFrame:
     data: bytes
 
 
+CaptureSourceType = Literal["monitor", "window", "virtual", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureTarget:
+    """Logical geometry metadata reported by the OS capture picker for overlay placement."""
+
+    source_type: CaptureSourceType = "unknown"
+    x: int | None = None
+    y: int | None = None
+    width: int | None = None
+    height: int | None = None
+    mapping_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_type": self.source_type,
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
+            "mapping_id": self.mapping_id,
+        }
+
+
 class TextOrientation(StrEnum):
     HORIZONTAL = "horizontal"
     VERTICAL = "vertical"

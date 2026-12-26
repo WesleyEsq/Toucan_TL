@@ -14,6 +14,7 @@ from toucantl_engine.core.errors import EngineError
 from toucantl_engine.core.frame_gate import FrameGate, FrameGateConfig
 from toucantl_engine.core.types import (
     CaptureFrame,
+    CaptureTarget,
     ErrorState,
     IdleState,
     LanguageCode,
@@ -225,9 +226,22 @@ class StdioDispatcher:
                 self._set_state(WatchingState())
             slot.put(frame)
 
+        def on_target(target: CaptureTarget) -> None:
+            self._emit_event(
+                "capture_source_ready",
+                {
+                    "session_id": int(self._session_id),
+                    "target": target.to_dict(),
+                },
+            )
+
         async def run_stream() -> None:
             try:
-                await stream.open_and_stream(on_frame=on_frame, stop_event=stop_event)
+                await stream.open_and_stream(
+                    on_frame=on_frame,
+                    stop_event=stop_event,
+                    on_target=on_target,
+                )
                 if not stop_event.is_set():
                     self._set_state(PausedState(reason="stream_closed"))
             except EngineError as exc:

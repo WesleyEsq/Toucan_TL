@@ -46,6 +46,8 @@ pub fn build_bundle() -> PlatformBundle {
             platform: PlatformId::Windows,
             overlay_exclude_from_capture: true,
             global_hotkeys_supported: true,
+            overlay_auto_placement: true,
+            window_picker_supported: true,
         },
         overlay: Box::new(WindowsOverlayController),
         hotkeys: Box::new(WindowsHotkeyManager),

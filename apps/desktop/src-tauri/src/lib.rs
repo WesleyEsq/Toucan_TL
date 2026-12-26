@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use commands::{
     fit_overlay_to_source, get_app_status, get_overlay_state, minimize_main_window,
-    publish_overlay_state, set_overlay_always_on_top, set_overlay_click_through,
-    set_overlay_fullscreen, set_overlay_visible, start_stream_watch, stop_stream_watch, AppState,
-    OverlayStatePayload,
+    publish_overlay_state, resnap_overlay, set_overlay_always_on_top, set_overlay_click_through,
+    set_overlay_fullscreen, set_overlay_visible, snap_overlay_to_picked_window, start_stream_watch,
+    stop_stream_watch, AppState, OverlayStatePayload,
 };
 use platform::create_platform_bundle;
 use sidecar::supervisor::EngineSupervisor;
@@ -42,6 +42,8 @@ pub fn run() {
             set_overlay_always_on_top,
             set_overlay_fullscreen,
             fit_overlay_to_source,
+            snap_overlay_to_picked_window,
+            resnap_overlay,
             minimize_main_window,
             start_stream_watch,
             stop_stream_watch

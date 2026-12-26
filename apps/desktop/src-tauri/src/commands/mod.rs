@@ -1,16 +1,24 @@
 //! Thin Tauri IPC command handlers for OS shell status and overlay control.
 
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::platform::{PlatformBundle, PlatformCapabilities};
+use crate::platform::{
+    CaptureTarget, LogicalRect, PlatformBundle, PlatformCapabilities, PlatformError,
+};
 use crate::sidecar::supervisor::SharedSupervisor;
 use crate::sidecar::EngineStatus;
 
 /// Label of the transparent In-Place bounding-box overlay window.
 pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
+/// Window title matched by KWin placement scripts on KDE Plasma Wayland.
+pub const OVERLAY_WINDOW_TITLE: &str = "ToucanTL Overlay";
+/// Main control window title excluded during window auto-matching.
+pub const MAIN_WINDOW_TITLE: &str = "ToucanTL";
 /// Event emitted to the overlay window whenever active boxes, style, or lock flags change.
 pub const OVERLAY_STATE_EVENT: &str = "overlay_state_updated";
 
@@ -53,6 +61,9 @@ pub struct OverlayStatePayload {
     pub fullscreen: bool,
     pub frame_width: Option<u32>,
     pub frame_height: Option<u32>,
+    pub target: Option<CaptureTarget>,
+    pub target_rect: Option<LogicalRect>,
+    pub placement_status: String,
     pub preset_id: String,
     pub blocks: Vec<OverlayBlock>,
     pub style: OverlayStyle,
@@ -67,6 +78,9 @@ impl Default for OverlayStatePayload {
             fullscreen: false,
             frame_width: None,
             frame_height: None,
+            target: None,
+            target_rect: None,
+            placement_status: "none".to_string(),
             preset_id: "vn_dialogue".to_string(),
             blocks: Vec::new(),
             style: OverlayStyle {
@@ -95,6 +109,51 @@ pub struct AppStatusSnapshot {
     pub capabilities: PlatformCapabilities,
 }
 
+/// Helper that schedules KWin/compositor placement slightly after `window.show()`
+/// so Wayland has mapped the surface into the compositor window list.
+pub(crate) fn schedule_place_overlay(
+    platform: Arc<PlatformBundle>,
+    rect: LogicalRect,
+    keep_above: bool,
+) {
+    thread::spawn(move || {
+        for delay_ms in [50_u64, 160_u64] {
+            thread::sleep(Duration::from_millis(delay_ms));
+            if let Err(err) = platform
+                .overlay
+                .place_overlay(OVERLAY_WINDOW_TITLE, rect, keep_above)
+            {
+                eprintln!("[overlay] place_overlay skipped: {err}");
+                break;
+            }
+        }
+    });
+}
+
+/// Helper that attempts to match a single open window by logical/physical size on Wayland.
+pub(crate) fn schedule_auto_place_window(
+    platform: Arc<PlatformBundle>,
+    width: u32,
+    height: u32,
+    keep_above: bool,
+) {
+    thread::spawn(move || {
+        for delay_ms in [60_u64, 200_u64] {
+            thread::sleep(Duration::from_millis(delay_ms));
+            if let Err(err) = platform.overlay.auto_place_on_window_size(
+                OVERLAY_WINDOW_TITLE,
+                MAIN_WINDOW_TITLE,
+                width,
+                height,
+                keep_above,
+            ) {
+                eprintln!("[overlay] auto_place_on_window_size skipped: {err}");
+                break;
+            }
+        }
+    });
+}
+
 /// Returns the current shell version, Python engine status, and OS capabilities.
 #[tauri::command]
 pub fn get_app_status(state: State<'_, AppState>) -> AppStatusSnapshot {
@@ -103,6 +162,76 @@ pub fn get_app_status(state: State<'_, AppState>) -> AppStatusSnapshot {
         engine_status: state.supervisor.current_status(),
         capabilities: state.platform.capabilities.clone(),
     }
+}
+
+/// Opens the compositor's interactive window picker (KDE KWin) and snaps the overlay to it.
+#[tauri::command]
+pub async fn snap_overlay_to_picked_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<LogicalRect>, String> {
+    let platform = Arc::clone(&state.platform);
+    let pick_result =
+        tauri::async_runtime::spawn_blocking(move || platform.overlay.pick_window_rect())
+            .await
+            .map_err(|err| format!("window picker task failed: {err}"))?;
+
+    let rect = match pick_result {
+        Ok(rect) => rect,
+        Err(PlatformError::Cancelled) => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let window = app
+        .get_webview_window(OVERLAY_WINDOW_LABEL)
+        .ok_or_else(|| "overlay window not found".to_string())?;
+    let _ = window.set_fullscreen(false);
+    let _ = window.show();
+
+    let (keep_above, snapshot) = {
+        let mut guard = state
+            .overlay_state
+            .lock()
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        guard.visible = true;
+        guard.fullscreen = false;
+        guard.target_rect = Some(rect);
+        guard.placement_status = "snapped".to_string();
+        (guard.always_on_top, guard.clone())
+    };
+
+    schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+    app.emit(OVERLAY_STATE_EVENT, snapshot)
+        .map_err(|err| err.to_string())?;
+    Ok(Some(rect))
+}
+
+/// Re-applies the last known target monitor or snapped window rectangle to the overlay.
+#[tauri::command]
+pub fn resnap_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (target_rect, keep_above, snapshot) = {
+        let mut guard = state
+            .overlay_state
+            .lock()
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        let Some(rect) = guard.target_rect else {
+            return Err("no target screen or window geometry saved yet".to_string());
+        };
+        guard.visible = true;
+        guard.fullscreen = false;
+        (rect, guard.always_on_top, guard.clone())
+    };
+
+    let window = app
+        .get_webview_window(OVERLAY_WINDOW_LABEL)
+        .ok_or_else(|| "overlay window not found".to_string())?;
+    let _ = window.set_fullscreen(false);
+    let _ = window.show();
+
+    schedule_place_overlay(Arc::clone(&state.platform), target_rect, keep_above);
+    app.emit(OVERLAY_STATE_EVENT, snapshot)
+        .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 /// Toggles fullscreen monitor fill on the `overlay` window for monitor/borderless capture.
@@ -116,18 +245,33 @@ pub fn set_overlay_fullscreen(
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
 
-    window
-        .set_fullscreen(enabled)
-        .map_err(|err| err.to_string())?;
-
-    let snapshot = {
+    let (target_rect, keep_above, snapshot) = {
         let mut guard = state
             .overlay_state
             .lock()
             .map_err(|_| "overlay state lock poisoned".to_string())?;
         guard.fullscreen = enabled;
-        guard.clone()
+        if enabled {
+            guard.visible = true;
+        }
+        (guard.target_rect, guard.always_on_top, guard.clone())
     };
+
+    if enabled {
+        let _ = window.show();
+        if let Some(rect) = target_rect {
+            if state.platform.capabilities.overlay_auto_placement {
+                schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+                app.emit(OVERLAY_STATE_EVENT, snapshot)
+                    .map_err(|err| err.to_string())?;
+                return Ok(());
+            }
+        }
+    }
+
+    window
+        .set_fullscreen(enabled)
+        .map_err(|err| err.to_string())?;
 
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
@@ -137,24 +281,43 @@ pub fn set_overlay_fullscreen(
 /// Resizes the `overlay` window to match the captured stream's exact pixel dimensions.
 #[tauri::command]
 pub fn fit_overlay_to_source(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let (width, height) = {
+    let (size, target_rect, keep_above) = {
         let guard = state
             .overlay_state
             .lock()
             .map_err(|_| "overlay state lock poisoned".to_string())?;
-        match (guard.frame_width, guard.frame_height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
-            _ => return Err("no captured frame size available yet".to_string()),
-        }
+        let dims = match (
+            guard.target.as_ref().and_then(|t| t.width),
+            guard.target.as_ref().and_then(|t| t.height),
+        ) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => (w, h, true),
+            _ => match (guard.frame_width, guard.frame_height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => (w, h, false),
+                _ => return Err("no captured frame size available yet".to_string()),
+            },
+        };
+        (dims, guard.target_rect, guard.always_on_top)
     };
 
     let window = app
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
     let _ = window.set_fullscreen(false);
-    window
-        .set_size(tauri::PhysicalSize::new(width, height))
-        .map_err(|err| err.to_string())?;
+    if size.2 {
+        window
+            .set_size(tauri::LogicalSize::new(size.0 as f64, size.1 as f64))
+            .map_err(|err| err.to_string())?;
+    } else {
+        window
+            .set_size(tauri::PhysicalSize::new(size.0, size.1))
+            .map_err(|err| err.to_string())?;
+    }
+
+    if let Some(rect) = target_rect {
+        if state.platform.capabilities.overlay_auto_placement {
+            schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+        }
+    }
 
     let snapshot = {
         let mut guard = state
@@ -239,14 +402,22 @@ pub fn set_overlay_visible(
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
 
-    if visible {
-        window.show().map_err(|err| err.to_string())?;
-        // Only focus when unlocked so click-through mode never steals focus.
-        let is_locked = state
+    let (is_locked, target_rect, keep_above) = {
+        let guard = state
             .overlay_state
             .lock()
-            .map(|g| g.click_through)
-            .unwrap_or(false);
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        (guard.click_through, guard.target_rect, guard.always_on_top)
+    };
+
+    if visible {
+        window.show().map_err(|err| err.to_string())?;
+        if let Some(rect) = target_rect {
+            if state.platform.capabilities.overlay_auto_placement {
+                schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+            }
+        }
+        // Only focus when unlocked so click-through mode never steals focus.
         if !is_locked {
             let _ = window.set_focus();
         }
@@ -297,7 +468,7 @@ pub fn set_overlay_click_through(
     Ok(())
 }
 
-/// Toggles always-on-top stacking hint on the `overlay` window (compositor-dependent on Wayland).
+/// Toggles always-on-top stacking hint on the `overlay` window (uses KWin `keepAbove` on KDE Wayland).
 #[tauri::command]
 pub fn set_overlay_always_on_top(
     app: AppHandle,
@@ -308,9 +479,15 @@ pub fn set_overlay_always_on_top(
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
 
-    window
-        .set_always_on_top(enabled)
-        .map_err(|err| err.to_string())?;
+    let _ = window.set_always_on_top(enabled);
+    if state.platform.capabilities.overlay_auto_placement {
+        let platform = Arc::clone(&state.platform);
+        thread::spawn(move || {
+            let _ = platform
+                .overlay
+                .set_keep_above(OVERLAY_WINDOW_TITLE, enabled);
+        });
+    }
 
     let snapshot = {
         let mut guard = state

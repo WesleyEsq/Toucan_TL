@@ -6,19 +6,77 @@ import asyncio
 import contextlib
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import Callable
 from typing import Any
 
 from toucantl_engine.core.errors import CaptureError
-from toucantl_engine.core.types import CaptureFrame, PixelFormat
+from toucantl_engine.core.types import CaptureFrame, CaptureSourceType, CaptureTarget, PixelFormat
 
 _PORTAL_BUS = "org.freedesktop.portal.Desktop"
 _PORTAL_PATH = "/org/freedesktop/portal/desktop"
 _SCREENCAST_IFACE = "org.freedesktop.portal.ScreenCast"
 _REQUEST_IFACE = "org.freedesktop.portal.Request"
 _SESSION_IFACE = "org.freedesktop.portal.Session"
+
+_SOURCE_TYPE_MAP: dict[int, CaptureSourceType] = {
+    1: "monitor",
+    2: "window",
+    4: "virtual",
+}
+
+
+def _unwrap_variant(value: Any) -> Any:
+    """Unwrap nested `dbus_fast.Variant` values when present without importing dbus_fast."""
+    while hasattr(value, "value") and type(value).__name__ == "Variant":
+        value = value.value
+    return value
+
+
+def _parse_int_pair(raw: Any) -> tuple[int, int] | None:
+    unwrapped = _unwrap_variant(raw)
+    if isinstance(unwrapped, (tuple, list)) and len(unwrapped) == 2:
+        try:
+            return int(unwrapped[0]), int(unwrapped[1])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def parse_portal_stream_target(props: dict[str, Any] | None) -> CaptureTarget:
+    """Extract logical screen/window placement metadata from a ScreenCast stream dict."""
+    if not isinstance(props, dict):
+        return CaptureTarget()
+
+    raw_type = _unwrap_variant(props.get("source_type"))
+    source_type: CaptureSourceType = "unknown"
+    if isinstance(raw_type, int) and not isinstance(raw_type, bool):
+        source_type = _SOURCE_TYPE_MAP.get(raw_type, "unknown")
+
+    position = _parse_int_pair(props.get("position"))
+    size = _parse_int_pair(props.get("size"))
+
+    x: int | None = position[0] if position is not None else None
+    y: int | None = position[1] if position is not None else None
+
+    width: int | None = None
+    height: int | None = None
+    if size is not None and size[0] > 0 and size[1] > 0:
+        width, height = size
+
+    raw_mapping = _unwrap_variant(props.get("mapping_id"))
+    mapping_id = str(raw_mapping) if isinstance(raw_mapping, str) and raw_mapping else None
+
+    return CaptureTarget(
+        source_type=source_type,
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        mapping_id=mapping_id,
+    )
 
 
 def read_ppm_frame(stream: Any) -> CaptureFrame | None:
@@ -118,6 +176,7 @@ class WaylandPortalStream:
         *,
         on_frame: Callable[[CaptureFrame], None],
         stop_event: asyncio.Event,
+        on_target: Callable[[CaptureTarget], None] | None = None,
     ) -> None:
         """Prompt once for ScreenCast permission, then push throttled RGBA frames until stopped."""
         if shutil.which("gst-launch-1.0") is None:
@@ -126,7 +185,9 @@ class WaylandPortalStream:
                 code="gstreamer_missing",
             )
 
-        node_id, pw_fd = await self._negotiate_portal_stream()
+        node_id, pw_fd, target = await self._negotiate_portal_stream()
+        if on_target is not None:
+            on_target(target)
         try:
             await self._consume_gstreamer(node_id, pw_fd, on_frame, stop_event)
         finally:
@@ -165,7 +226,7 @@ class WaylandPortalStream:
                 self._bus.disconnect()
             self._bus = None
 
-    async def _negotiate_portal_stream(self) -> tuple[int, int]:
+    async def _negotiate_portal_stream(self) -> tuple[int, int, CaptureTarget]:
         message_bus_cls, message_cls, message_type_cls, variant_cls = _import_dbus()
         bus = await message_bus_cls(negotiate_unix_fd=True).connect()
         self._bus = bus
@@ -256,7 +317,18 @@ class WaylandPortalStream:
         streams = started.get("streams") or []
         if not streams:
             raise CaptureError("no PipeWire stream returned by portal", code="portal_no_stream")
-        node_id = int(streams[0][0])
+        stream_entry = streams[0]
+        node_id = int(stream_entry[0])
+        raw_props = stream_entry[1] if len(stream_entry) > 1 else {}
+        target = parse_portal_stream_target(raw_props)
+        # Log structural keys only (no window titles or frame data).
+        prop_keys = sorted(str(k) for k in raw_props) if isinstance(raw_props, dict) else []
+        sys.stderr.write(
+            "portal stream metadata: "
+            f"keys={prop_keys} type={target.source_type} "
+            f"pos=({target.x},{target.y}) size=({target.width},{target.height})\n"
+        )
+        sys.stderr.flush()
 
         # Step 4: OpenPipeWireRemote -> Unix FD
         fd_reply = await bus.call(
@@ -274,7 +346,7 @@ class WaylandPortalStream:
                 f"OpenPipeWireRemote failed: {fd_reply.body}",
                 code="portal_error",
             )
-        return node_id, int(fd_reply.unix_fds[0])
+        return node_id, int(fd_reply.unix_fds[0]), target
 
     async def _consume_gstreamer(
         self,
