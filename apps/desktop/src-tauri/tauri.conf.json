@@ -1,5 +1,5 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
+  "$schema": "../gen/schemas/desktop-schema.json",
   "productName": "ToucanTL",
   "version": "0.1.0",
   "identifier": "net.cloudcanopy.toucantl",
@@ -15,7 +15,19 @@
         "label": "main",
         "title": "ToucanTL",
         "width": 760,
-        "height": 540,
+        "height": 620,
+        "resizable": true
+      },
+      {
+        "label": "overlay",
+        "title": "ToucanTL Overlay",
+        "url": "index.html?window=overlay",
+        "width": 960,
+        "height": 700,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "visible": false,
         "resizable": true
       }
     ],

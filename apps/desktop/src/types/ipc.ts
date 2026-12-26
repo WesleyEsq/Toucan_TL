@@ -1,5 +1,5 @@
 /**
- * IPC contract mirrors for the Tauri shell status payload and Python engine states.
+ * IPC contract mirrors for the Tauri shell status payload, overlay state, and engine states.
  */
 
 export type PlatformId = "windows" | "linux" | "unsupported";
@@ -29,4 +29,37 @@ export interface AppStatusSnapshot {
   version: string;
   engine_status: EngineStatus;
   capabilities: PlatformCapabilities;
+}
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OverlayBlock {
+  id: string;
+  text: string;
+  source_text: string;
+  bbox: NormalizedRect;
+  orientation: "horizontal" | "vertical";
+  backdrop_hex: string;
+}
+
+export interface OverlayStyle {
+  padding_px: number;
+  font_scale: number;
+  backdrop_opacity: number;
+  show_outlines: boolean;
+  border_radius_px: number;
+}
+
+export interface OverlayStatePayload {
+  visible: boolean;
+  click_through: boolean;
+  always_on_top: boolean;
+  preset_id: string;
+  blocks: OverlayBlock[];
+  style: OverlayStyle;
 }

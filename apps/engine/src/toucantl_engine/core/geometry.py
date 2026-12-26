@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import statistics
+from collections import Counter
 from collections.abc import Sequence
 
 from toucantl_engine.core.types import (
@@ -114,52 +115,48 @@ def _sort_vertical_rtl(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
     return ordered
 
 
-def sample_border_hex(frame: CaptureFrame, bbox: NormalizedRect, pad_px: int = 3) -> str:
-    """Sample median RGB along a thin ring outside `bbox` for flat In-Place backdrops."""
+def sample_border_hex(frame: CaptureFrame, bbox: NormalizedRect, pad_px: int = 2) -> str:
+    """Estimate flat backdrop RGB via quantized interior mode (resisting text strokes & borders).
+
+    Text strokes cover ~15-25% of a detected box while the true background covers ~75-85%.
+    Sampling a uniform grid across the interior + slight pad and taking the median of the
+    dominant quantized color bucket avoids dark speech-bubble outlines and wooden frames.
+    """
     w, h = frame.width, frame.height
     expected = w * h * 4
     if w <= 0 or h <= 0 or len(frame.data) < expected:
         return "#1c1d21"
 
-    x0 = max(0, int(bbox.x * w))
-    y0 = max(0, int(bbox.y * h))
-    x1 = min(w - 1, int((bbox.x + bbox.width) * w))
-    y1 = min(h - 1, int((bbox.y + bbox.height) * h))
+    x0 = max(0, int(bbox.x * w) - pad_px)
+    y0 = max(0, int(bbox.y * h) - pad_px)
+    x1 = min(w - 1, int((bbox.x + bbox.width) * w) + pad_px)
+    y1 = min(h - 1, int((bbox.y + bbox.height) * h) + pad_px)
 
-    ox0 = max(0, x0 - pad_px)
-    oy0 = max(0, y0 - pad_px)
-    ox1 = min(w - 1, x1 + pad_px)
-    oy1 = min(h - 1, y1 + pad_px)
+    stride_x = max(1, (x1 - x0) // 14)
+    stride_y = max(1, (y1 - y0) // 14)
 
-    stride_x = max(1, (ox1 - ox0) // 16)
-    stride_y = max(1, (oy1 - oy0) // 16)
-    coords: list[tuple[int, int]] = []
-    for px in range(ox0, ox1 + 1, stride_x):
-        coords.append((px, oy0))
-        coords.append((px, oy1))
-    for py in range(oy0, oy1 + 1, stride_y):
-        coords.append((ox0, py))
-        coords.append((ox1, py))
-
-    rs: list[int] = []
-    gs: list[int] = []
-    bs: list[int] = []
+    buckets: Counter[tuple[int, int, int]] = Counter()
+    bucket_pixels: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
     is_bgra = frame.format == PixelFormat.BGRA8
     data = frame.data
-    for px, py in coords:
-        idx = (py * w + px) * 4
-        if is_bgra:
-            bs.append(data[idx])
-            gs.append(data[idx + 1])
-            rs.append(data[idx + 2])
-        else:
-            rs.append(data[idx])
-            gs.append(data[idx + 1])
-            bs.append(data[idx + 2])
 
-    if not rs:
+    for py in range(y0, y1 + 1, stride_y):
+        row_off = py * w
+        for px in range(x0, x1 + 1, stride_x):
+            idx = (row_off + px) * 4
+            if is_bgra:
+                b, g, r = data[idx], data[idx + 1], data[idx + 2]
+            else:
+                r, g, b = data[idx], data[idx + 1], data[idx + 2]
+            key = (r >> 4, g >> 4, b >> 4)
+            buckets[key] += 1
+            bucket_pixels.setdefault(key, []).append((r, g, b))
+
+    if not buckets:
         return "#1c1d21"
-    r = int(statistics.median(rs))
-    g = int(statistics.median(gs))
-    b = int(statistics.median(bs))
-    return f"#{r:02x}{g:02x}{b:02x}"
+    dominant_key, _ = buckets.most_common(1)[0]
+    winning = bucket_pixels[dominant_key]
+    r_med = int(statistics.median(p[0] for p in winning))
+    g_med = int(statistics.median(p[1] for p in winning))
+    b_med = int(statistics.median(p[2] for p in winning))
+    return f"#{r_med:02x}{g_med:02x}{b_med:02x}"

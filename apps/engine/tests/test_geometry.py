@@ -99,6 +99,20 @@ class GeometryTest(unittest.TestCase):
         bgra_frame = _solid_frame(40, 40, (28, 34, 48, 255), PixelFormat.BGRA8)
         self.assertEqual(sample_border_hex(bgra_frame, rect), "#1c2230")
 
+    def test_sample_border_hex_uses_interior_mode_ignoring_dark_outer_border(self) -> None:
+        # Dark outer frame with bright white speech bubble interior + sparse black text dots.
+        w, h = 40, 40
+        buf = bytearray([20, 20, 20, 255] * (w * h))
+        for py in range(10, 30):
+            for px in range(10, 30):
+                idx = (py * w + px) * 4
+                is_ink = (px % 5 == 0) and (py % 5 == 0)
+                val = 10 if is_ink else 252
+                buf[idx : idx + 4] = bytes((val, val, val, 255))
+        frame = CaptureFrame(w, h, PixelFormat.RGBA8, 0, bytes(buf))
+        rect = NormalizedRect(0.25, 0.25, 0.5, 0.5)
+        self.assertEqual(sample_border_hex(frame, rect), "#fcfcfc")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,9 +8,12 @@ pub mod commands;
 pub mod platform;
 pub mod sidecar;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use commands::{get_app_status, AppState};
+use commands::{
+    get_app_status, get_overlay_state, publish_overlay_state, set_overlay_always_on_top,
+    set_overlay_click_through, set_overlay_visible, AppState, OverlayStatePayload,
+};
 use platform::create_platform_bundle;
 use sidecar::EngineStatus;
 
@@ -20,11 +23,19 @@ pub fn run() {
     let state = AppState {
         platform: Arc::new(platform),
         engine_status: EngineStatus::Stopped,
+        overlay_state: Mutex::new(OverlayStatePayload::default()),
     };
 
     tauri::Builder::default()
         .manage(state)
-        .invoke_handler(tauri::generate_handler![get_app_status])
+        .invoke_handler(tauri::generate_handler![
+            get_app_status,
+            get_overlay_state,
+            publish_overlay_state,
+            set_overlay_visible,
+            set_overlay_click_through,
+            set_overlay_always_on_top
+        ])
         .run(tauri::generate_context!())
         .expect("failed to run ToucanTL Tauri application");
 }

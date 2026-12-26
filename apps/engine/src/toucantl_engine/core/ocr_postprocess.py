@@ -82,21 +82,61 @@ def filter_noise_blocks(
     return kept
 
 
-def suppress_furigana(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
-    """Remove smaller pure-hiragana ruby annotations hugging directly next to kanji blocks."""
+def suppress_furigana(
+    blocks: Sequence[OcrBlock],
+    *,
+    min_host_confidence: float = 0.60,
+) -> list[OcrBlock]:
+    """Remove smaller pure-hiragana ruby annotations and absorb their bbox into the kanji host.
+
+    Absorbing the ruby rectangle ensures the In-Place overlay covers leftover furigana pixels
+    above/beside the kanji instead of leaving floating Japanese above the English translation.
+    Only high-confidence kanji blocks (`>= min_host_confidence`) can act as hosts so low-confidence
+    SFX noise never swallows a real dialogue line.
+    """
     drop_indices: set[int] = set()
+    host_extra_rects: dict[int, list[NormalizedRect]] = {}
+
     for i, cand in enumerate(blocks):
         if not _is_pure_hiragana(cand.text):
             continue
-        if _is_furigana_of_any(i, cand, blocks):
+        host_idx = _find_furigana_host(i, cand, blocks, min_host_confidence)
+        if host_idx is not None:
             drop_indices.add(i)
-    return [b for idx, b in enumerate(blocks) if idx not in drop_indices]
+            host_extra_rects.setdefault(host_idx, []).append(cand.bbox)
+
+    kept: list[OcrBlock] = []
+    for idx, block in enumerate(blocks):
+        if idx in drop_indices:
+            continue
+        extras = host_extra_rects.get(idx)
+        if extras:
+            expanded = _union_rect([block.bbox, *extras])
+            kept.append(
+                OcrBlock(
+                    text=block.text,
+                    bbox=expanded,
+                    orientation=block.orientation,
+                    confidence=block.confidence,
+                    backdrop_hex=block.backdrop_hex,
+                )
+            )
+        else:
+            kept.append(block)
+    return kept
 
 
-def _is_furigana_of_any(idx: int, cand: OcrBlock, blocks: Sequence[OcrBlock]) -> bool:
+def _find_furigana_host(
+    idx: int,
+    cand: OcrBlock,
+    blocks: Sequence[OcrBlock],
+    min_host_confidence: float,
+) -> int | None:
     cb = cand.bbox
     for j, host in enumerate(blocks):
         if idx == j or not _has_kanji(host.text):
+            continue
+        if host.confidence is not None and host.confidence < min_host_confidence:
             continue
         # Quoted dialogue choices/lines are never ruby hosts for a separate line above them.
         if host.text.startswith(_OPENING_QUOTE_CHARS):
@@ -116,7 +156,7 @@ def _is_furigana_of_any(idx: int, cand: OcrBlock, blocks: Sequence[OcrBlock]) ->
                 and -0.4 * hb.height <= gap_y <= 0.25 * hb.height
                 and (cb.y + cb.height / 2.0) < (hb.y + hb.height / 2.0)
             ):
-                return True
+                return j
         elif (
             cand.orientation == TextOrientation.VERTICAL
             and host.orientation == TextOrientation.VERTICAL
@@ -126,8 +166,8 @@ def _is_furigana_of_any(idx: int, cand: OcrBlock, blocks: Sequence[OcrBlock]) ->
                 continue
             gap_x = cb.x - (hb.x + hb.width)
             if cb.width <= hb.width * 0.72 and -0.35 * hb.width <= gap_x <= 0.9 * hb.width:
-                return True
-    return False
+                return j
+    return None
 
 
 def _merge_block_group(group: Sequence[OcrBlock], separator: str = "") -> OcrBlock:
@@ -288,10 +328,14 @@ def postprocess_ocr_blocks(
     min_confidence: float = 0.60,
     frame: CaptureFrame | None = None,
 ) -> list[OcrBlock]:
-    """Run noise filtering, furigana suppression, block merging, and backdrop re-sampling."""
-    cleaned = filter_noise_blocks(blocks, min_confidence=min_confidence)
-    no_ruby = suppress_furigana(cleaned)
-    merged = merge_nearby_blocks(no_ruby)
+    """Run furigana cover-up masking, noise filtering, block merging, and backdrop re-sampling."""
+    # Absorb low-confidence ruby (e.g., tiny 0.45-0.59 hiragana) into kanji host bboxes first.
+    pre_ruby = suppress_furigana(
+        filter_noise_blocks(blocks, min_confidence=min(min_confidence, 0.40)),
+        min_host_confidence=min_confidence,
+    )
+    cleaned = filter_noise_blocks(pre_ruby, min_confidence=min_confidence)
+    merged = merge_nearby_blocks(cleaned)
     if frame is None:
         return merged
 

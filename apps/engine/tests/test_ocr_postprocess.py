@@ -56,6 +56,9 @@ class OcrPostprocessTest(unittest.TestCase):
         ]
         kept = suppress_furigana(blocks)
         self.assertEqual([b.text for b in kept], ["慎重", "あまね、待って", "旧塔の鍵だよ"])
+        # Host bbox should expand upward to cover the suppressed furigana pixels.
+        self.assertAlmostEqual(kept[0].bbox.y, 0.575, places=3)
+        self.assertAlmostEqual(kept[0].bbox.x, 0.125, places=3)
 
     def test_suppress_furigana_keeps_katakana_speaker_and_choice_lines(self) -> None:
         blocks = [
@@ -152,10 +155,12 @@ class OcrPostprocessTest(unittest.TestCase):
             _block("しんちょう", 0.125, 0.575, 0.134, 0.045, confidence=0.99),
             _block("慎重", 0.150, 0.604, 0.088, 0.067, confidence=0.98),
             _block("0000", 0.48, 0.24, 0.22, 0.07, confidence=0.81),
-            _block("力场", 0.0, 0.43, 0.04, 0.10, TextOrientation.VERTICAL, confidence=0.47),
+            # Low-confidence vertical kanji noise must NOT swallow a real hiragana bubble beside it.
+            _block("力场", 0.0, 0.43, 0.039, 0.10, TextOrientation.VERTICAL, confidence=0.47),
+            _block("どうだ", 0.06, 0.437, 0.024, 0.072, TextOrientation.VERTICAL, confidence=0.96),
         ]
         result = postprocess_ocr_blocks(blocks, min_confidence=0.60)
-        self.assertEqual([b.text for b in result], ["慎重"])
+        self.assertEqual([b.text for b in result], ["どうだ", "慎重"])
 
 
 if __name__ == "__main__":
