@@ -26,6 +26,14 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
+# Python / Engine
+**/__pycache__/
+*.py[cod]
+**/.venv/
+.pytest_cache/
+.ruff_cache/
+apps/engine/local_samples/
+
 # Databases & Local Runtime Data
 *.db
 *.sqlite
