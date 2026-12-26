@@ -24,7 +24,7 @@ ToucanTL uses WCAG 2 principles as practical desktop guidance without claiming f
 
 - **NFR-PERF-2 (Near-zero idle overhead):** When the watched region is static, image-diff gating must prevent OCR and translation calls so CPU/GPU usage stays minimal and zero cloud API quota or credits are spent.
 
-- **NFR-PERF-3 (Lean client footprint):** The desktop bundle (Tauri v2 shell using OS WebView2 / WebKitGTK + lean onedir Python engine using `onnxruntime` and lightweight imaging libraries) must avoid bundling full browser engines, PyTorch/CUDA, or embedded LLM runtimes so installer size stays reasonable (~100–150 MB; runtime RSS baseline in Milestone 1 is ~225–330 MB with ONNX models warm in memory).
+- **NFR-PERF-3 (Lean client footprint and zero-VRAM baseline):** The base desktop bundle (Tauri v2 shell using OS WebView2 / WebKitGTK + lean onedir Python engine using `onnxruntime`, `ctranslate2`, and lightweight imaging libraries) must avoid bundling full browser engines, PyTorch/CUDA, or embedded LLM runtimes so installer size stays reasonable (~100–150 MB; runtime RSS baseline in Milestone 1 is ~225–330 MB with ONNX OCR models warm in memory). Optional downloaded CPU NMT packs run strictly in system RAM (targeting <= ~1–2 GB total RSS, zero VRAM) so local translation never competes with games for GPU memory.
 
 - **NFR-PERF-4 (Bounded memory under load):** Rapidly changing screens or slow provider responses must never cause unbounded growth in frame buffers, pending queues, or session context memory.
 

@@ -89,3 +89,22 @@ export interface OverlayStatePayload {
   blocks: OverlayBlock[];
   style: OverlayStyle;
 }
+
+export type TranslationMode = "ocr_only" | "local_openai" | "cloud_byok";
+export type DataBoundary = "ocr_only" | "local_only" | "cloud_text";
+
+export interface TranslationConfig {
+  mode: TranslationMode;
+  base_url: string;
+  model: string;
+  source_lang: string;
+  target_lang: string;
+  stability_ms: number;
+  data_boundary: DataBoundary;
+  has_api_key: boolean;
+}
+
+export interface EngineErrorEvent {
+  code: string;
+  message: string;
+}

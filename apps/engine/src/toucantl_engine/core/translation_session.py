@@ -1,0 +1,341 @@
+"""Bounded async translation session with stability debouncing and newest-line priority."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from toucantl_engine.core.errors import ProviderError
+from toucantl_engine.core.prompt import PROMPT_VERSION
+from toucantl_engine.core.text_cache import BoundedTextCache, normalize_text_key
+from toucantl_engine.core.types import (
+    Clock,
+    LanguageCode,
+    OcrBlock,
+    SeqId,
+    SessionId,
+    SystemClock,
+)
+from toucantl_engine.providers import (
+    TranslationProvider,
+    TranslationRequest,
+    TranslationResult,
+    UsageReport,
+    UsageUnit,
+)
+
+_RETRYABLE_CODES = frozenset({"timeout", "rate_limited", "network_error"})
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationSessionConfig:
+    """Active translation parameters; changing these invalidates in-flight work."""
+
+    provider_id: str
+    model: str
+    source_lang: LanguageCode
+    target_lang: LanguageCode
+    stability_ms: int = 250
+    max_retries: int = 1
+    prompt_version: str = PROMPT_VERSION
+
+    @property
+    def cache_scope(self) -> str:
+        return (
+            f"{self.provider_id}|{self.model}|"
+            f"{self.source_lang.value}->{self.target_lang.value}|{self.prompt_version}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TranslatedBatch:
+    """Aligned source OCR blocks and translated strings emitted to the overlay/UI."""
+
+    session_id: SessionId
+    seq_id: SeqId
+    blocks: tuple[OcrBlock, ...]
+    translated_texts: tuple[str, ...]
+    usage: UsageReport
+
+
+def blocks_fingerprint(blocks: Sequence[OcrBlock]) -> str:
+    """Normalized structural key used for stability checks and duplicate suppression."""
+    return "\x1f".join(normalize_text_key(b.text) for b in blocks)
+
+
+class TranslationSession:
+    """Coordinates OCR blocks -> stability gate -> LRU cache -> bounded TranslationProvider."""
+
+    def __init__(
+        self,
+        *,
+        provider: TranslationProvider | None,
+        config: TranslationSessionConfig,
+        on_translated: Callable[[TranslatedBatch], None],
+        on_translating: Callable[[SessionId, SeqId], None] | None = None,
+        on_error: Callable[[SessionId, str, str], None] | None = None,
+        cache: BoundedTextCache | None = None,
+        clock: Clock | None = None,
+    ) -> None:
+        self._provider = provider
+        self._config = config
+        self._on_translated = on_translated
+        self._on_translating = on_translating
+        self._on_error = on_error
+        self._cache = cache if cache is not None else BoundedTextCache(max_entries=256)
+        self._clock: Clock = clock if clock is not None else SystemClock()
+
+        self._session_id: SessionId = SessionId(1)
+        self._next_seq_id: int = 0
+        self._last_displayed_seq_id: int = 0
+        self._last_displayed_fp: str | None = None
+        self._in_flight_fp: str | None = None
+
+        self._candidate_fp: str | None = None
+        self._candidate_since_ms: int = 0
+
+        self._pending: tuple[SessionId, SeqId, str, tuple[OcrBlock, ...]] | None = None
+        self._in_flight_task: asyncio.Task[None] | None = None
+        self._worker_task: asyncio.Task[None] | None = None
+
+    @property
+    def session_id(self) -> SessionId:
+        return self._session_id
+
+    @property
+    def config(self) -> TranslationSessionConfig:
+        return self._config
+
+    @property
+    def has_provider(self) -> bool:
+        return self._provider is not None
+
+    async def reconfigure(
+        self,
+        *,
+        provider: TranslationProvider | None,
+        config: TranslationSessionConfig,
+        clear_cache: bool = False,
+    ) -> SessionId:
+        """Swap provider/config, bump session generation, and cancel obsolete work."""
+        self._provider = provider
+        self._config = config
+        self._session_id = SessionId(int(self._session_id) + 1)
+        self._last_displayed_seq_id = 0
+        self._last_displayed_fp = None
+        self._in_flight_fp = None
+        self._candidate_fp = None
+        self._pending = None
+        if clear_cache:
+            self._cache.clear()
+        await self._cancel_active()
+        return self._session_id
+
+    async def cancel_all(self) -> None:
+        """Cancel in-flight and queued translations without changing provider config."""
+        self._pending = None
+        self._in_flight_fp = None
+        self._candidate_fp = None
+        await self._cancel_active()
+
+    def reset_tracking(self) -> None:
+        """Clear duplicate/stability state (e.g., after a scene clear)."""
+        self._candidate_fp = None
+        self._last_displayed_fp = None
+
+    async def submit_blocks(
+        self,
+        blocks: Sequence[OcrBlock],
+        *,
+        bypass_gates: bool = False,
+    ) -> bool:
+        """Submit OCR blocks for translation; returns True if dispatched or served from cache."""
+        block_tuple = tuple(blocks)
+        if not block_tuple:
+            self.reset_tracking()
+            return False
+
+        fp = blocks_fingerprint(block_tuple)
+        if not fp.replace("\x1f", ""):
+            return False
+
+        if not bypass_gates:
+            if fp == self._last_displayed_fp or fp == self._in_flight_fp:
+                return False
+
+            now_ms = self._clock.now_ms()
+            if self._config.stability_ms > 0:
+                if fp != self._candidate_fp:
+                    self._candidate_fp = fp
+                    self._candidate_since_ms = now_ms
+                    return False
+                if now_ms - self._candidate_since_ms < self._config.stability_ms:
+                    return False
+
+        self._candidate_fp = fp
+
+        if self._provider is None:
+            return False
+
+        # Try cache first so static/revisited lines never burn API quota or wait in line.
+        scope = self._config.cache_scope
+        cached_texts: list[str | None] = [self._cache.get(b.text, scope=scope) for b in block_tuple]
+        if all(t is not None for t in cached_texts):
+            seq_id = self._allocate_seq_id()
+            resolved = tuple(t for t in cached_texts if t is not None)
+            self._last_displayed_seq_id = int(seq_id)
+            self._last_displayed_fp = fp
+            self._on_translated(
+                TranslatedBatch(
+                    session_id=self._session_id,
+                    seq_id=seq_id,
+                    blocks=block_tuple,
+                    translated_texts=resolved,
+                    usage=UsageReport(unit=UsageUnit.UNAVAILABLE, amount=0, cache_hit=True),
+                )
+            )
+            return True
+
+        seq_id = self._allocate_seq_id()
+        self._pending = (self._session_id, seq_id, fp, block_tuple)
+
+        # Newest-line priority: cancel obsolete in-flight task when provider supports it.
+        if (
+            self._in_flight_task is not None
+            and not self._in_flight_task.done()
+            and self._provider.capabilities.supports_cancellation
+        ):
+            self._in_flight_task.cancel()
+
+        self._ensure_worker()
+        return True
+
+    async def wait_idle(self) -> None:
+        """Await any currently running translation work (useful in deterministic tests)."""
+        while self._worker_task is not None and not self._worker_task.done():
+            await self._worker_task
+
+    def _allocate_seq_id(self) -> SeqId:
+        self._next_seq_id += 1
+        return SeqId(self._next_seq_id)
+
+    def _ensure_worker(self) -> None:
+        if self._worker_task is None or self._worker_task.done():
+            self._worker_task = asyncio.create_task(self._drain_loop())
+
+    async def _cancel_active(self) -> None:
+        tasks: list[asyncio.Task[None]] = []
+        if self._in_flight_task is not None and not self._in_flight_task.done():
+            self._in_flight_task.cancel()
+            tasks.append(self._in_flight_task)
+        if self._worker_task is not None and not self._worker_task.done():
+            self._worker_task.cancel()
+            tasks.append(self._worker_task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._in_flight_task = None
+        self._worker_task = None
+
+    async def _drain_loop(self) -> None:
+        while self._pending is not None:
+            session_id, seq_id, fp, blocks = self._pending
+            self._pending = None
+            provider = self._provider
+            config = self._config
+            if provider is None or session_id != self._session_id:
+                continue
+
+            self._in_flight_fp = fp
+            if self._on_translating is not None:
+                self._on_translating(session_id, seq_id)
+
+            task = asyncio.create_task(
+                self._translate_with_retry(provider, config, session_id, seq_id, blocks)
+            )
+            self._in_flight_task = task
+            try:
+                result = await task
+            except asyncio.CancelledError:
+                continue
+            except ProviderError as exc:
+                if session_id == self._session_id and self._on_error is not None:
+                    self._on_error(session_id, exc.code, str(exc))
+                continue
+            except Exception as exc:
+                if session_id == self._session_id and self._on_error is not None:
+                    self._on_error(session_id, "provider_error", str(exc))
+                continue
+            finally:
+                if self._in_flight_task is task:
+                    self._in_flight_task = None
+                if self._in_flight_fp == fp:
+                    self._in_flight_fp = None
+
+            self._accept_result(result, config, fp, blocks)
+
+    async def _translate_with_retry(
+        self,
+        provider: TranslationProvider,
+        config: TranslationSessionConfig,
+        session_id: SessionId,
+        seq_id: SeqId,
+        blocks: tuple[OcrBlock, ...],
+    ) -> TranslationResult:
+        request = TranslationRequest(
+            session_id=session_id,
+            seq_id=seq_id,
+            source_lang=config.source_lang,
+            target_lang=config.target_lang,
+            blocks=blocks,
+        )
+        attempts = max(1, config.max_retries + 1)
+        last_error: ProviderError | None = None
+        for attempt in range(attempts):
+            try:
+                return await provider.translate(request)
+            except ProviderError as exc:
+                last_error = exc
+                if exc.code not in _RETRYABLE_CODES or attempt == attempts - 1:
+                    raise
+        assert last_error is not None
+        raise last_error
+
+    def _accept_result(
+        self,
+        result: TranslationResult,
+        config: TranslationSessionConfig,
+        fp: str,
+        blocks: tuple[OcrBlock, ...],
+    ) -> None:
+        # Stale-response rejection: drop anything from an old session or older seq_id.
+        if result.session_id != self._session_id:
+            return
+        if int(result.seq_id) <= self._last_displayed_seq_id:
+            return
+        if len(result.translated_blocks) != len(blocks):
+            if self._on_error is not None:
+                self._on_error(
+                    self._session_id,
+                    "malformed_response",
+                    "translation output length did not match OCR blocks",
+                )
+            return
+
+        scope = config.cache_scope
+        for block, translated in zip(blocks, result.translated_blocks, strict=True):
+            self._cache.put(block.text, translated, scope=scope)
+
+        self._last_displayed_seq_id = int(result.seq_id)
+        self._last_displayed_fp = fp
+        with contextlib.suppress(Exception):
+            self._on_translated(
+                TranslatedBatch(
+                    session_id=result.session_id,
+                    seq_id=result.seq_id,
+                    blocks=blocks,
+                    translated_texts=result.translated_blocks,
+                    usage=result.usage,
+                )
+            )

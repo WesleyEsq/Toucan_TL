@@ -78,7 +78,7 @@ Wayland enforces strict window isolation: clients cannot read other windows' pix
 
 ### Capture on Wayland
 
-- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus via pure-Python `dbus-fast`, passing the PipeWire FD to `gst-launch-1.0 pipewiresrc ! videorate (3 FPS) ! pnmenc` for self-framed lossless binary `P6` frames across dynamic window resizes.
+- Uses `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`) over D-Bus via pure-Python `dbus-fast`, extracting stream metadata (`source_type`, logical `position`, `size`, `mapping_id`) from the `Start` response and passing the PipeWire FD to `gst-launch-1.0 pipewiresrc ! videorate (10 FPS) ! pnmenc` for zero-copy lossless binary `P6` (`RGB8`) frames across dynamic window resizes.
 - Monitor capture is the baseline everywhere; single-window capture and portal session restore tokens are used wherever the active compositor supports them.
 - Cancelling, denying, or losing a portal stream cleanly pauses the session and lets the user reconnect without restarting.
 
@@ -97,11 +97,14 @@ Because Wayland does not offer an equivalent to `WDA_EXCLUDEFROMCAPTURE`:
 
 ### Verified KDE Plasma Wayland findings (Phase 1)
 
-Live testing on KDE Plasma Wayland (with `dbus-fast` + GStreamer `pipewiresrc` at 3 FPS) established the baseline constraints:
+Live testing and iteration on KDE Plasma 6 Wayland (with `dbus-fast` + GStreamer `pipewiresrc`) established the baseline behavior and placement strategy:
 
-- **Works cleanly:** True window transparency (no black/white backdrop), single portal permission prompt per session, dynamic self-framed PPM `P6` stream reading across resizes, auto-sizing the overlay to `PhysicalSize(frame_width, frame_height)`, click-through chrome hiding, and clean subprocess exit on `stdin` EOF.
-- **Confirmed Wayland limits:** Compositors do not expose another window's `(x, y)` coordinates or reliably let apps reposition overlays onto a second monitor automatically. Users drag the unlocked Amber alignment frame onto the shared window once (or use **Fill Monitor** for fullscreen capture on the target monitor). Windows (Milestone 3) resolves this automatically via `GetWindowRect` and `EnumDisplayMonitors`.
-- **Menu ergonomics takeaway:** The control window should stay minimal and tuck out of the way (minimize / tray mode) once watching or locked, and future polish should add explicit multi-monitor awareness.
+- **Works cleanly:** True window transparency, single portal permission prompt per session, dynamic self-framed PPM `P6` stream reading across resizes, click-through-by-default overlays (re-applied after `show()` and move/resize so GTK/Wayland never resets input regions), and clean subprocess exit on `stdin` EOF.
+- **Compositor-assisted placement on KDE Plasma 6:** Standard Wayland clients cannot call `set_position` across monitors, so `platform/linux.rs` uses short-lived KWin scripts over D-Bus (`gdbus`) when running on KDE Wayland:
+  - **Monitor shares:** Uses the portal's logical `(x, y, width, height)` to move `"ToucanTL Overlay"` directly onto the target output with `keepAbove` enabled.
+  - **Window shares:** Auto-snaps onto the captured window's `clientGeometry` when a single open normal window matches the captured dimensions; provides a one-click **Snap** action (`org.kde.KWin.queryWindowInfo` crosshair picker) for ambiguous sizes or repositioned windows.
+  - **Non-KDE compositors:** Gracefully skip KWin placement and fall back to manual alignment or the Side Panel. Windows (Milestone 3) resolves placement natively via `GetWindowRect` and `EnumDisplayMonitors`.
+- **Compact control panel:** The main control window uses a small tabbed panel (`Live` / `Translate` / `Overlay`) with minimal actions so it stays unobtrusive on a side screen or minimizes cleanly once watching.
 
 ---
 

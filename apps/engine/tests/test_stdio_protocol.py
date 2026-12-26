@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from toucantl_engine.cli.main import run_stdio_loop
 from toucantl_engine.cli.protocol import StdioDispatcher
+from toucantl_engine.storage.secrets import InMemorySecretStore
 
 
 class StdioProtocolTest(unittest.TestCase):
@@ -59,6 +63,50 @@ class StdioProtocolTest(unittest.TestCase):
         self.assertEqual(lines[2]["id"], "b")
         self.assertTrue(lines[2]["result"]["shutting_down"])
         self.assertIn("exiting cleanly", stderr.getvalue())
+
+    def test_translation_config_stores_key_in_secret_store_not_settings(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                settings_path = Path(tmp) / "settings.json"
+                secrets = InMemorySecretStore()
+                events: list[tuple[str, dict[str, object]]] = []
+                dispatcher = StdioDispatcher(
+                    emit_event=lambda name, payload: events.append((name, payload)),
+                    secret_store=secrets,
+                    settings_path=settings_path,
+                )
+
+                saved = await dispatcher.handle_line_async(
+                    json.dumps(
+                        {
+                            "id": 10,
+                            "method": "set_translation_config",
+                            "params": {
+                                "mode": "cloud_byok",
+                                "base_url": "https://api.openai.com/v1",
+                                "model": "gpt-4o-mini",
+                                "source_lang": "ja",
+                                "target_lang": "en",
+                                "api_key": "sk-secret-test",
+                            },
+                        }
+                    )
+                )
+                self.assertTrue(saved["ok"])
+                self.assertTrue(saved["result"]["has_api_key"])
+                self.assertEqual(saved["result"]["data_boundary"], "cloud_text")
+                self.assertNotIn("sk-secret-test", settings_path.read_text(encoding="utf-8"))
+
+                cleared = await dispatcher.handle_line_async(
+                    json.dumps({"id": 11, "method": "clear_translation_key"})
+                )
+                self.assertTrue(cleared["ok"])
+                self.assertFalse(cleared["result"]["has_api_key"])
+                self.assertEqual(cleared["result"]["mode"], "ocr_only")
+                self.assertEqual(cleared["result"]["data_boundary"], "ocr_only")
+                self.assertEqual(events[0][0], "translation_config_updated")
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

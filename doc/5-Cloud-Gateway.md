@@ -26,7 +26,7 @@ The gateway is designed to stay lean, fast, and cheap to operate on a single sma
 - **Gateway API Service:** Lightweight async HTTP service (Rust with `axum`, or Go/TypeScript—Rust shares request/response types directly with the Tauri client) maintaining persistent HTTP/2 connection pools to upstream providers.
 - **PostgreSQL:** Stores user accounts, auth sessions, credit ledger (append-only transactions), usage summaries, and abuse/ban flags.
 - **Redis (or Valkey):** Handles sliding-window rate limits, short-lived session caches, and high-speed translation caching.
-- **Optional Lightweight MT Worker (Container):** Self-hosted traditional machine translation (such as CTranslate2 / NLLB-200 distilled or Argos) running on CPU to serve zero-marginal-cost free translations.
+- **Optional Lightweight MT Worker (Container):** Self-hosted traditional machine translation (such as `CTranslate2` running commercially permissive `OPUS-MT`, `M2M100`, or `MADLAD-400` checkpoints) running on CPU to serve zero-marginal-cost free translations.
 
 ---
 

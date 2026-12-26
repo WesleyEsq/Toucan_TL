@@ -2,20 +2,25 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { OverlayView } from "./OverlayView";
+import { TranslatePanel } from "./TranslatePanel";
 import type {
   AppStatusSnapshot,
   CaptureTarget,
+  EngineErrorEvent,
   EngineStatus,
   LogicalRect,
   OverlayStatePayload,
   SessionState,
+  TranslationConfig,
 } from "./types/ipc";
 
 const OVERLAY_EVENT = "overlay_state_updated";
 const ENGINE_STATUS_EVENT = "engine_status_changed";
 const SESSION_EVENT = "session_updated";
+const TRANSLATION_CONFIG_EVENT = "translation_config_updated";
+const ENGINE_ERROR_EVENT = "engine_error";
 
-type PanelTab = "live" | "overlay";
+type PanelTab = "live" | "translate" | "overlay";
 
 function formatEngineStatus(status: EngineStatus): string {
   switch (status.kind) {
@@ -24,7 +29,7 @@ function formatEngineStatus(status: EngineStatus): string {
     case "starting":
       return "Starting…";
     case "ready":
-      return "Local OCR";
+      return "Ready";
     case "error":
       return "Engine error";
   }
@@ -80,13 +85,15 @@ function MainControlWindow() {
   const [tab, setTab] = useState<PanelTab>("live");
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
   const [sessionState, setSessionState] = useState<SessionState>({ kind: "idle" });
+  const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const [liveBlockCount, setLiveBlockCount] = useState(0);
   const [streamLang, setStreamLang] = useState("ja");
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
 
   const [visible, setVisible] = useState(false);
-  const [clickThrough, setClickThrough] = useState(false);
+  // Default locked (click-through) so the overlay never blocks games/readers.
+  const [clickThrough, setClickThrough] = useState(true);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [frameSize, setFrameSize] = useState<string | null>(null);
@@ -95,7 +102,9 @@ function MainControlWindow() {
   const [placementStatus, setPlacementStatus] = useState("none");
 
   const isWatching =
-    sessionState.kind === "watching" || sessionState.kind === "waiting_permission";
+    sessionState.kind === "watching" ||
+    sessionState.kind === "waiting_permission" ||
+    sessionState.kind === "translating";
   const canPickWindow = status?.capabilities.window_picker_supported ?? false;
 
   useEffect(() => {
@@ -125,6 +134,8 @@ function MainControlWindow() {
       })
       .catch(() => {});
 
+    invoke("get_translation_config").catch(() => {});
+
     const unlistenOverlay = listen<OverlayStatePayload>(OVERLAY_EVENT, (event) => {
       if (!active) return;
       setVisible(event.payload.visible);
@@ -142,9 +153,7 @@ function MainControlWindow() {
 
     const unlistenEngine = listen<EngineStatus>(ENGINE_STATUS_EVENT, (event) => {
       if (!active) return;
-      setStatus((prev) =>
-        prev ? { ...prev, engine_status: event.payload } : prev,
-      );
+      setStatus((prev) => (prev ? { ...prev, engine_status: event.payload } : prev));
     });
 
     const unlistenSession = listen<{ session_state: SessionState }>(SESSION_EVENT, (event) => {
@@ -155,11 +164,24 @@ function MainControlWindow() {
       }
     });
 
+    const unlistenConfig = listen<TranslationConfig>(TRANSLATION_CONFIG_EVENT, (event) => {
+      if (!active) return;
+      setTranslationConfig(event.payload);
+      setStreamLang(event.payload.source_lang);
+    });
+
+    const unlistenError = listen<EngineErrorEvent>(ENGINE_ERROR_EVENT, (event) => {
+      if (!active) return;
+      setError(event.payload.message);
+    });
+
     return () => {
       active = false;
       unlistenOverlay.then((unlisten) => unlisten()).catch(() => {});
       unlistenEngine.then((unlisten) => unlisten()).catch(() => {});
       unlistenSession.then((unlisten) => unlisten()).catch(() => {});
+      unlistenConfig.then((unlisten) => unlisten()).catch(() => {});
+      unlistenError.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
 
@@ -197,6 +219,13 @@ function MainControlWindow() {
         ? "badge badge-active"
         : "badge";
 
+  const modeSummary =
+    translationConfig?.data_boundary === "cloud_text"
+      ? "Cloud Text"
+      : translationConfig?.data_boundary === "local_only"
+        ? "Local LLM"
+        : "OCR Only";
+
   return (
     <main className="compact-shell">
       <header className="compact-header">
@@ -207,7 +236,7 @@ function MainControlWindow() {
         <span className={badgeClass}>{formatSessionBadge(sessionState)}</span>
       </header>
 
-      <nav className="panel-tabs" role="tablist" aria-label="Control panels">
+      <nav className="panel-tabs three-col" role="tablist" aria-label="Control panels">
         <button
           type="button"
           role="tab"
@@ -220,6 +249,15 @@ function MainControlWindow() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "translate"}
+          className={tab === "translate" ? "panel-tab is-selected" : "panel-tab"}
+          onClick={() => setTab("translate")}
+        >
+          Translate
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "overlay"}
           className={tab === "overlay" ? "panel-tab is-selected" : "panel-tab"}
           onClick={() => setTab("overlay")}
@@ -228,7 +266,7 @@ function MainControlWindow() {
         </button>
       </nav>
 
-      {tab === "live" ? (
+      {tab === "live" && (
         <section className="compact-panel" role="tabpanel" aria-label="Live capture">
           <div className="primary-row">
             <button
@@ -262,7 +300,7 @@ function MainControlWindow() {
           <div className="quick-row">
             <button
               type="button"
-              className={clickThrough ? "btn btn-active" : "btn"}
+              className={clickThrough ? "btn" : "btn btn-active"}
               onClick={() =>
                 runAction(() =>
                   invoke("set_overlay_click_through", { enabled: !clickThrough }),
@@ -294,7 +332,17 @@ function MainControlWindow() {
             </span>
           </div>
         </section>
-      ) : (
+      )}
+
+      {tab === "translate" && (
+        <TranslatePanel
+          config={translationConfig}
+          sourceLang={streamLang}
+          onError={setError}
+        />
+      )}
+
+      {tab === "overlay" && (
         <section className="compact-panel" role="tabpanel" aria-label="Overlay options">
           <div className="setting-row">
             <span className="setting-label">Overlay visible</span>
@@ -367,8 +415,10 @@ function MainControlWindow() {
       )}
 
       <footer className="compact-footer" aria-live="polite">
-        <span>{status ? formatEngineStatus(status.engine_status) : "Loading…"}</span>
-        <span>{liveBlockCount} blocks · 3 FPS</span>
+        <span>
+          {status ? formatEngineStatus(status.engine_status) : "Loading…"} · {modeSummary}
+        </span>
+        <span>{liveBlockCount} blocks</span>
       </footer>
     </main>
   );

@@ -73,7 +73,8 @@ impl Default for OverlayStatePayload {
     fn default() -> Self {
         Self {
             visible: false,
-            click_through: false,
+            // Default locked (click-through) so the overlay never blocks games/readers.
+            click_through: true,
             always_on_top: true,
             fullscreen: false,
             frame_width: None,
@@ -109,9 +110,26 @@ pub struct AppStatusSnapshot {
     pub capabilities: PlatformCapabilities,
 }
 
+/// Applies click-through state directly to the overlay window (no-op if window missing).
+pub(crate) fn apply_click_through(app: &AppHandle, enabled: bool) {
+    if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        if let Err(err) = window.set_ignore_cursor_events(enabled) {
+            eprintln!("[overlay] set_ignore_cursor_events({enabled}) failed: {err}");
+        }
+    }
+}
+
+fn current_click_through(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .and_then(|s| s.overlay_state.lock().ok().map(|g| g.click_through))
+        .unwrap_or(true)
+}
+
 /// Helper that schedules KWin/compositor placement slightly after `window.show()`
-/// so Wayland has mapped the surface into the compositor window list.
+/// so Wayland has mapped the surface, and re-applies click-through afterward
+/// because GTK/Wayland can reset input regions on move or resize.
 pub(crate) fn schedule_place_overlay(
+    app: AppHandle,
     platform: Arc<PlatformBundle>,
     rect: LogicalRect,
     keep_above: bool,
@@ -126,12 +144,15 @@ pub(crate) fn schedule_place_overlay(
                 eprintln!("[overlay] place_overlay skipped: {err}");
                 break;
             }
+            apply_click_through(&app, current_click_through(&app));
         }
     });
 }
 
-/// Helper that attempts to match a single open window by logical/physical size on Wayland.
+/// Helper that attempts to match a single open window by logical/physical size on Wayland
+/// and re-applies click-through afterward.
 pub(crate) fn schedule_auto_place_window(
+    app: AppHandle,
     platform: Arc<PlatformBundle>,
     width: u32,
     height: u32,
@@ -150,6 +171,7 @@ pub(crate) fn schedule_auto_place_window(
                 eprintln!("[overlay] auto_place_on_window_size skipped: {err}");
                 break;
             }
+            apply_click_through(&app, current_click_through(&app));
         }
     });
 }
@@ -188,7 +210,7 @@ pub async fn snap_overlay_to_picked_window(
     let _ = window.set_fullscreen(false);
     let _ = window.show();
 
-    let (keep_above, snapshot) = {
+    let (keep_above, click_through, snapshot) = {
         let mut guard = state
             .overlay_state
             .lock()
@@ -197,10 +219,11 @@ pub async fn snap_overlay_to_picked_window(
         guard.fullscreen = false;
         guard.target_rect = Some(rect);
         guard.placement_status = "snapped".to_string();
-        (guard.always_on_top, guard.clone())
+        (guard.always_on_top, guard.click_through, guard.clone())
     };
 
-    schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+    apply_click_through(&app, click_through);
+    schedule_place_overlay(app.clone(), Arc::clone(&state.platform), rect, keep_above);
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
     Ok(Some(rect))
@@ -209,7 +232,7 @@ pub async fn snap_overlay_to_picked_window(
 /// Re-applies the last known target monitor or snapped window rectangle to the overlay.
 #[tauri::command]
 pub fn resnap_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let (target_rect, keep_above, snapshot) = {
+    let (target_rect, keep_above, click_through, snapshot) = {
         let mut guard = state
             .overlay_state
             .lock()
@@ -219,7 +242,12 @@ pub fn resnap_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         };
         guard.visible = true;
         guard.fullscreen = false;
-        (rect, guard.always_on_top, guard.clone())
+        (
+            rect,
+            guard.always_on_top,
+            guard.click_through,
+            guard.clone(),
+        )
     };
 
     let window = app
@@ -227,8 +255,14 @@ pub fn resnap_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         .ok_or_else(|| "overlay window not found".to_string())?;
     let _ = window.set_fullscreen(false);
     let _ = window.show();
+    apply_click_through(&app, click_through);
 
-    schedule_place_overlay(Arc::clone(&state.platform), target_rect, keep_above);
+    schedule_place_overlay(
+        app.clone(),
+        Arc::clone(&state.platform),
+        target_rect,
+        keep_above,
+    );
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -245,7 +279,7 @@ pub fn set_overlay_fullscreen(
         .get_webview_window(OVERLAY_WINDOW_LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
 
-    let (target_rect, keep_above, snapshot) = {
+    let (target_rect, keep_above, click_through, snapshot) = {
         let mut guard = state
             .overlay_state
             .lock()
@@ -254,14 +288,20 @@ pub fn set_overlay_fullscreen(
         if enabled {
             guard.visible = true;
         }
-        (guard.target_rect, guard.always_on_top, guard.clone())
+        (
+            guard.target_rect,
+            guard.always_on_top,
+            guard.click_through,
+            guard.clone(),
+        )
     };
 
     if enabled {
         let _ = window.show();
+        apply_click_through(&app, click_through);
         if let Some(rect) = target_rect {
             if state.platform.capabilities.overlay_auto_placement {
-                schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+                schedule_place_overlay(app.clone(), Arc::clone(&state.platform), rect, keep_above);
                 app.emit(OVERLAY_STATE_EVENT, snapshot)
                     .map_err(|err| err.to_string())?;
                 return Ok(());
@@ -272,6 +312,7 @@ pub fn set_overlay_fullscreen(
     window
         .set_fullscreen(enabled)
         .map_err(|err| err.to_string())?;
+    apply_click_through(&app, click_through);
 
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
@@ -315,9 +356,10 @@ pub fn fit_overlay_to_source(app: AppHandle, state: State<'_, AppState>) -> Resu
 
     if let Some(rect) = target_rect {
         if state.platform.capabilities.overlay_auto_placement {
-            schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+            schedule_place_overlay(app.clone(), Arc::clone(&state.platform), rect, keep_above);
         }
     }
+    apply_click_through(&app, current_click_through(&app));
 
     let snapshot = {
         let mut guard = state
@@ -360,6 +402,34 @@ pub fn start_stream_watch(
 #[tauri::command]
 pub fn stop_stream_watch(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
     state.supervisor.send_command(&app, "stop_watch", None)
+}
+
+/// Requests current non-secret translation config from the Python engine.
+#[tauri::command]
+pub fn get_translation_config(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .supervisor
+        .send_command(&app, "get_translation_config", None)
+}
+
+/// Updates translation settings (and optional OS keyring API key) in the Python engine.
+#[tauri::command]
+pub fn set_translation_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: serde_json::Value,
+) -> Result<u64, String> {
+    state
+        .supervisor
+        .send_command(&app, "set_translation_config", Some(params))
+}
+
+/// Deletes the saved translation API key from the OS keyring via the Python engine.
+#[tauri::command]
+pub fn clear_translation_key(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .supervisor
+        .send_command(&app, "clear_translation_key", None)
 }
 
 /// Returns the latest overlay payload so a freshly opened overlay window stays in sync.
@@ -412,9 +482,10 @@ pub fn set_overlay_visible(
 
     if visible {
         window.show().map_err(|err| err.to_string())?;
+        apply_click_through(&app, is_locked);
         if let Some(rect) = target_rect {
             if state.platform.capabilities.overlay_auto_placement {
-                schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+                schedule_place_overlay(app.clone(), Arc::clone(&state.platform), rect, keep_above);
             }
         }
         // Only focus when unlocked so click-through mode never steals focus.

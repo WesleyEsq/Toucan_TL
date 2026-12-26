@@ -34,19 +34,17 @@ Because active development runs on Linux Wayland while Windows is the primary us
 
 ## Milestone 2 (Phase 1): Complete v1 desktop translation loop
 
-Deliver a working end-to-end desktop translator on Linux with clean Windows abstractions ready underneath:
+Deliver a fast, low-latency end-to-end desktop translator on Linux with clean Windows abstractions ready underneath, built in small, empirically verified steps:
 
-- Build the async Python core pipeline: image-diff gating, split text/bubble detection and recognition, text-stability debouncing, deduplication, and `TranslationSession` (monotonic sequence IDs, bounded newest-line slot, cancellation, stale-response rejection).
-- Wire both capture workflows over the Tauri ↔ Python stdio bridge:
-  - On-Demand Hotkey Snip / Full-Screen Capture + In-Place Bounding-Box Overlay (primary).
-  - Continuous Region Watch + In-Place or optional Floating Subtitle Lens.
-  - Docked / Side Panel utility showing source OCR text, translation, and recent lines.
-- Implement core `TranslationProvider` adapters in Python (`httpx.AsyncClient` with connection pooling):
-  - BYOK Cloud LLMs (OpenAI-compatible, Gemini, DeepSeek).
-  - Local OpenAI-compatible LLM/VLM server connector (Ollama, LM Studio, `llama-server`).
-  - Opt-in Cloud Vision-LLM adapter for hard stylized/manga text.
-  - Traditional MT adapter (BYOK Cloud MT and/or lightweight local MT).
-- Wire OS keyring storage (`keyring` via `SecretStore`) and explicit cloud/vision privacy disclosures.
+- **Low-latency capture path:** Move streaming capture from 3 FPS to **10 FPS** with zero-copy `RGB8` `P6` frames and `settle_frames = 3` (~200 ms settle wait instead of ~670 ms), keeping static-screen diffing under 0.2 ms.
+- **Clean engine orchestration & partial caching:** Split `cli/protocol.py` into a thin NDJSON router plus `core/engine_service.py`. Upgrade `TranslationSession` to partial per-block caching (resolving cached blocks immediately and sending only uncached misses downstream), alongside monotonic `(session_id, seq_id)` ordering, bounded newest-line priority (1 in-flight + 1 waiting), cancellation, and stale-response rejection.
+- **Two lean, persistent Phase 1 translation adapters:**
+  - **Offline CPU NMT (`CTranslate2Provider`):** Empirically benchmark commercially permissive East Asian models (`OPUS-MT` CC-BY-4.0 vs `M2M100-418M` / `M2M100-1.2B` MIT) via `toucantl-engine bench-translate` on the 8 `local_samples/` fixtures (tracking cold load, warm p50/p95 latency, system RAM up to ~1–2 GB with zero VRAM, and translation quality) before locking the default downloadable offline pack.
+  - **Persistent HTTP/2 LLM (`OpenAiCompatProvider`):** Single `httpx.AsyncClient(http2=True)` adapter (no fallback HTTP stack) covering BYOK cloud LLMs and external local servers (Ollama with `keep_alive`, LM Studio, `llama-server`) using simple whole-frame responses.
+  - Add opt-in Vision-LLM and native Gemini adapters later on the same `TranslationProvider` protocol once the core loop is rock-solid.
+- **Capture triggers, display surfaces, and security:**
+  - Wire OS keyring storage (`keyring` via `SecretStore`), atomic `settings.json`, and explicit data-boundary disclosures (`OCR Only`, `Local Only`, `Cloud Text`, `Cloud Vision`).
+  - Complete the compact panel controls, click-through-by-default In-Place Overlay, On-Demand Hotkey Snip / Full-Screen Capture, and Docked / Side Panel transcript view.
 
 ---
 

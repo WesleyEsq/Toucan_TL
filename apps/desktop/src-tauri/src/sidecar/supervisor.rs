@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::{
-    schedule_auto_place_window, schedule_place_overlay, AppState, OverlayBlock,
-    OVERLAY_STATE_EVENT, OVERLAY_WINDOW_LABEL,
+    apply_click_through, schedule_auto_place_window, schedule_place_overlay, AppState,
+    OverlayBlock, OVERLAY_STATE_EVENT, OVERLAY_WINDOW_LABEL,
 };
 use crate::platform::CaptureTarget;
 
@@ -22,6 +22,10 @@ use super::{decode_message, encode_request, EngineMessage, EngineRequest, Engine
 pub const ENGINE_STATUS_EVENT: &str = "engine_status_changed";
 /// Event emitted to all Tauri windows when the Python engine updates session state.
 pub const SESSION_UPDATED_EVENT: &str = "session_updated";
+/// Event emitted when non-secret translation config changes or is requested.
+pub const TRANSLATION_CONFIG_EVENT: &str = "translation_config_updated";
+/// Event emitted when a sidecar RPC returns an error (surfaced to UI without logging secrets).
+pub const ENGINE_ERROR_EVENT: &str = "engine_error";
 
 struct RunningProcess {
     child: Child,
@@ -172,11 +176,21 @@ impl EngineSupervisor {
                         handle_engine_event(&app_handle, &event, payload);
                     }
                     Ok(EngineMessage::Response {
+                        ok: true,
+                        result: Some(res),
+                        ..
+                    }) => {
+                        if res.get("data_boundary").is_some() && res.get("mode").is_some() {
+                            let _ = app_handle.emit(TRANSLATION_CONFIG_EVENT, res);
+                        }
+                    }
+                    Ok(EngineMessage::Response {
                         ok: false,
                         error: Some(err),
                         ..
                     }) => {
                         eprintln!("[engine error] {}: {}", err.code, err.message);
+                        let _ = app_handle.emit(ENGINE_ERROR_EVENT, err);
                     }
                     Ok(EngineMessage::Response { .. }) => {}
                     Err(err) => {
@@ -263,6 +277,9 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
         "session_updated" => {
             let _ = app.emit(SESSION_UPDATED_EVENT, payload);
         }
+        "translation_config_updated" => {
+            let _ = app.emit(TRANSLATION_CONFIG_EVENT, payload);
+        }
         "capture_source_ready" => {
             let Some(raw_target) = payload.get("target") else {
                 return;
@@ -273,27 +290,31 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
 
             let target_rect = target.logical_rect();
             let can_auto_place = state.platform.capabilities.overlay_auto_placement;
-            let (snapshot, keep_above, target_size) = match state.overlay_state.lock() {
-                Ok(mut guard) => {
-                    guard.target = Some(target.clone());
-                    guard.target_rect = target_rect;
-                    guard.visible = true;
-                    guard.fullscreen = false;
-                    guard.placement_status = if target_rect.is_some() && can_auto_place {
-                        "placed".to_string()
-                    } else if target.source_type == "window" && can_auto_place {
-                        "auto_matching".to_string()
-                    } else {
-                        "manual".to_string()
-                    };
-                    (
-                        guard.clone(),
-                        guard.always_on_top,
-                        target.width.zip(target.height),
-                    )
-                }
-                Err(_) => return,
-            };
+            let (snapshot, keep_above, click_through, target_size) =
+                match state.overlay_state.lock() {
+                    Ok(mut guard) => {
+                        guard.target = Some(target.clone());
+                        guard.target_rect = target_rect;
+                        guard.visible = true;
+                        guard.fullscreen = false;
+                        // Ensure live watch overlays never block input on the target window.
+                        guard.click_through = true;
+                        guard.placement_status = if target_rect.is_some() && can_auto_place {
+                            "placed".to_string()
+                        } else if target.source_type == "window" && can_auto_place {
+                            "auto_matching".to_string()
+                        } else {
+                            "manual".to_string()
+                        };
+                        (
+                            guard.clone(),
+                            guard.always_on_top,
+                            guard.click_through,
+                            target.width.zip(target.height),
+                        )
+                    }
+                    Err(_) => return,
+                };
 
             if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
                 let _ = window.set_fullscreen(false);
@@ -304,14 +325,21 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
                 }
                 let _ = window.show();
             }
+            apply_click_through(app, click_through);
 
             if can_auto_place {
                 if let Some(rect) = target_rect {
-                    schedule_place_overlay(Arc::clone(&state.platform), rect, keep_above);
+                    schedule_place_overlay(
+                        app.clone(),
+                        Arc::clone(&state.platform),
+                        rect,
+                        keep_above,
+                    );
                 } else if target.source_type == "window" {
                     if let Some((w, h)) = target_size {
                         if w > 0 && h > 0 {
                             schedule_auto_place_window(
+                                app.clone(),
                                 Arc::clone(&state.platform),
                                 w,
                                 h,
@@ -397,10 +425,17 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
             if let Some((w, h)) = resize_to {
                 if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
                     let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+                    apply_click_through(app, snapshot.click_through);
                 }
             }
             if let Some((w, h)) = retry_window_match {
-                schedule_auto_place_window(Arc::clone(&state.platform), w, h, keep_above);
+                schedule_auto_place_window(
+                    app.clone(),
+                    Arc::clone(&state.platform),
+                    w,
+                    h,
+                    keep_above,
+                );
             }
             let _ = app.emit(OVERLAY_STATE_EVENT, snapshot);
         }
