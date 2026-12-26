@@ -1,6 +1,6 @@
 # ToucanTL (Toucan Translation Lens)
 
-Cross-platform desktop screen translator for Japanese, Korean, and Chinese games, visual novels, manga, and scanned media.
+Cross-platform desktop screen translator for Japanese, Korean, and Chinese games, manga, emulators, and scanned media.
 
 ToucanTL uses local-first Optical Character Recognition (OCR) and modern translation engines to translate text directly on screen with zero game-specific hooks or complex setup. It is built as a Windows-first, Linux-compatible desktop application using Tauri v2 (Rust + Web UI), designed to work with user-supplied API keys (BYOK), local OpenAI-compatible LLMs, and an optional managed cloud translation gateway.
 
@@ -16,5 +16,6 @@ Start with the core design documents in `doc/`:
 - [Development Plan](doc/6-Development-plan.md)
 - [Testing Strategy](doc/7-Testing-strategy.md)
 - [Threat Model](doc/8-Threat-model.md)
+- [UI Design Direction](doc/9-UI-Design-Direction.md)
 
 Detailed functional and non-functional requirements live in [doc/requirements/0-Overview-and-Scope.md](doc/requirements/0-Overview-and-Scope.md).

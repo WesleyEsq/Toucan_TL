@@ -51,7 +51,7 @@ A public desktop app binary cannot hide a client secret; any unauthenticated fre
 
 ### Privacy-safe server-side translation cache
 
-Popular visual novels, JRPGs, and manga share thousands of identical source lines across users:
+Popular JRPGs, indie games, and manga share thousands of identical source lines across users:
 
 - **Eligible for caching:** Context-free, glossary-free, non-vision text translations keyed by `(normalized_source_text, src_lang, tgt_lang, provider_tier, prompt_version)`.
 - **Never cached globally:** Requests containing user session context, custom glossaries, or cropped screenshots (Vision-LLM), and any request where the user opts out of shared caching.

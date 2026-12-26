@@ -2,13 +2,13 @@
 
 Status: active baseline. This directory contains the Software Requirements Specification (SRS) for Toucan Translation Lens (ToucanTL). It defines the functional and non-functional requirements for the Phase 1 desktop client and the Phase 2 managed Cloud API Gateway.
 
-For background and architecture, see [1-About.md](../1-About.md), [3-Architecture.md](../3-Architecture.md), [4-Client-and-Overlays.md](../4-Client-and-Overlays.md), [5-Cloud-Gateway.md](../5-Cloud-Gateway.md), [6-Development-plan.md](../6-Development-plan.md), [7-Testing-strategy.md](../7-Testing-strategy.md), and [8-Threat-model.md](../8-Threat-model.md).
+For background and architecture, see [1-About.md](../1-About.md), [3-Architecture.md](../3-Architecture.md), [4-Client-and-Overlays.md](../4-Client-and-Overlays.md), [5-Cloud-Gateway.md](../5-Cloud-Gateway.md), [6-Development-plan.md](../6-Development-plan.md), [7-Testing-strategy.md](../7-Testing-strategy.md), [8-Threat-model.md](../8-Threat-model.md), and [9-UI-Design-Direction.md](../9-UI-Design-Direction.md).
 
 ---
 
 ## 1. Purpose
 
-ToucanTL is a cross-platform desktop application (Windows-first target, developed on Linux Wayland) built with Tauri v2 (Rust + Web UI) that captures on-screen text from Japanese, Korean, and Chinese games, visual novels, manga, and digital media, recognizes text via local OCR (or opt-in Vision LLM), translates it through pluggable providers, and renders low-latency overlays on screen.
+ToucanTL is a cross-platform desktop application (Windows-first target, developed on Linux Wayland) built with Tauri v2 (Rust + Web UI) that captures on-screen text from Japanese, Korean, and Chinese games, manga, emulators, and digital media, recognizes text via local OCR (or opt-in Vision LLM), translates it through pluggable providers, and renders low-latency in-place overlays on screen.
 
 In Phase 2, ToucanTL adds an independent, cloud-agnostic managed API Gateway so non-technical users can translate out of the box using a lightweight free tier or low-margin prepaid credits without managing upstream API keys.
 

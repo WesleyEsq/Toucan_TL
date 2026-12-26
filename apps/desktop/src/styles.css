@@ -1,33 +1,111 @@
-:root {
-  color-scheme: light dark;
-  --bg: #121417;
-  --surface: #1b1f24;
-  --border: #2f353d;
-  --text: #f0f3f6;
-  --muted: #9aa5b1;
-  --accent: #3b82f6;
+/* ToucanTL flat theme tokens — Dark Neutral (default), Light Paper, High Contrast.
+ * See doc/9-UI-Design-Direction.md for visual direction and surface priority. */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --tt-bg: #1e1f22;
+  --tt-surface: #26282c;
+  --tt-surface-raised: #2f3136;
+  --tt-rail: #191a1d;
+  --tt-border: #3a3d45;
+  --tt-text: #f0f1f3;
+  --tt-text-muted: #a6abb5;
+  --tt-accent: #e0a13a;
+  --tt-accent-hover: #edb14d;
+  --tt-accent-fg: #18140d;
+  --tt-accent-soft: rgba(224, 161, 58, 0.16);
+  --tt-focus: #f0b95b;
+  --tt-ok: #4ead77;
+  --tt-warn: #e0a13a;
+  --tt-danger: #e06c65;
+  --tt-lens-rgb: 22, 23, 26;
+  --tt-lens-text: #f6f7f8;
+  --tt-lens-source: #c4c8d0;
 }
 
 @media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f6f8fa;
-    --surface: #ffffff;
-    --border: #d0d7de;
-    --text: #1f2328;
-    --muted: #57606a;
-    --accent: #1d4ed8;
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --tt-bg: #f3f2ef;
+    --tt-surface: #faf9f6;
+    --tt-surface-raised: #ffffff;
+    --tt-rail: #e7e5df;
+    --tt-border: #cfcbc2;
+    --tt-text: #1c1b18;
+    --tt-text-muted: #5a564e;
+    --tt-accent: #b36b00;
+    --tt-accent-hover: #965900;
+    --tt-accent-fg: #ffffff;
+    --tt-accent-soft: rgba(179, 107, 0, 0.12);
+    --tt-focus: #b36b00;
+    --tt-ok: #1f7a49;
+    --tt-warn: #9e5c00;
+    --tt-danger: #b5342e;
+    --tt-lens-rgb: 250, 249, 246;
+    --tt-lens-text: #161513;
+    --tt-lens-source: #4f4b43;
   }
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --tt-bg: #f3f2ef;
+  --tt-surface: #faf9f6;
+  --tt-surface-raised: #ffffff;
+  --tt-rail: #e7e5df;
+  --tt-border: #cfcbc2;
+  --tt-text: #1c1b18;
+  --tt-text-muted: #5a564e;
+  --tt-accent: #b36b00;
+  --tt-accent-hover: #965900;
+  --tt-accent-fg: #ffffff;
+  --tt-accent-soft: rgba(179, 107, 0, 0.12);
+  --tt-focus: #b36b00;
+  --tt-ok: #1f7a49;
+  --tt-warn: #9e5c00;
+  --tt-danger: #b5342e;
+  --tt-lens-rgb: 250, 249, 246;
+  --tt-lens-text: #161513;
+  --tt-lens-source: #4f4b43;
+}
+
+[data-theme="contrast"] {
+  color-scheme: dark;
+  --tt-bg: #000000;
+  --tt-surface: #000000;
+  --tt-surface-raised: #0d0d0d;
+  --tt-rail: #000000;
+  --tt-border: #ffffff;
+  --tt-text: #ffffff;
+  --tt-text-muted: #d9d9d9;
+  --tt-accent: #ffbf2e;
+  --tt-accent-hover: #ffd166;
+  --tt-accent-fg: #000000;
+  --tt-accent-soft: rgba(255, 191, 46, 0.22);
+  --tt-focus: #ffbf2e;
+  --tt-ok: #5cff9d;
+  --tt-warn: #ffbf2e;
+  --tt-danger: #ff756b;
+  --tt-lens-rgb: 0, 0, 0;
+  --tt-lens-text: #ffffff;
+  --tt-lens-source: #ffe299;
 }
 
 * {
   box-sizing: border-box;
 }
 
+:focus-visible {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 2px;
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background-color: var(--bg);
-  color: var(--text);
+  background-color: var(--tt-bg);
+  color: var(--tt-text);
   line-height: 1.5;
 }
 
@@ -38,8 +116,8 @@ body {
 }
 
 .panel {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
+  background-color: var(--tt-surface);
+  border: 1px solid var(--tt-border);
   border-radius: 6px;
   padding: 16px 20px;
   margin-top: 16px;
@@ -50,7 +128,7 @@ body {
   justify-content: space-between;
   align-items: center;
   padding: 6px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--tt-border);
 }
 
 .status-row:last-child {
@@ -58,17 +136,18 @@ body {
 }
 
 .label {
-  color: var(--muted);
+  color: var(--tt-text-muted);
 }
 
 .badge {
   padding: 2px 8px;
   border-radius: 4px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--tt-border);
   font-size: 0.875rem;
 }
 
 .badge-ok {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--tt-accent);
+  background-color: var(--tt-accent-soft);
+  color: var(--tt-accent);
 }

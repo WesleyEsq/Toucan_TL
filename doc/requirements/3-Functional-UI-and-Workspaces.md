@@ -1,6 +1,6 @@
 # Functional requirements: UI, overlays, and workspaces
 
-Status: active baseline. This document specifies the Tauri v2 Web UI across its windows: the first-run setup wizard, main control window, floating subtitle lens, in-place bounding-box overlay, side panel, and region selector. Platform overlay behavior is detailed in [4-Client-and-Overlays.md](../4-Client-and-Overlays.md).
+Status: active baseline. This document specifies the Tauri v2 Web UI across its windows: the first-run setup wizard, main control window, floating subtitle lens, in-place bounding-box overlay, side panel, and region selector. Platform overlay behavior is detailed in [4-Client-and-Overlays.md](../4-Client-and-Overlays.md), and visual language and surface ergonomics live in [9-UI-Design-Direction.md](../9-UI-Design-Direction.md).
 
 ---
 
@@ -33,9 +33,9 @@ Status: active baseline. This document specifies the Tauri v2 Web UI across its 
 
 ## 3. Overlay modes (`UI-OVR`)
 
-- **UI-OVR-1 (Floating Subtitle Lens):** A minimal, frameless, resizable, translucent window showing the current translated dialogue (with optional source text toggle), configurable font size, background opacity, and plain high-contrast text styling.
+- **UI-OVR-1 (In-Place Bounding-Box Overlay — primary default):** A transparent click-through overlay aligned to the captured monitor/window that renders translated text boxes directly over detected OCR block coordinates `(x, y, w, h)` using legible flat backdrops sampled from surrounding box borders and automatic text fitting.
 
-- **UI-OVR-2 (In-Place Bounding-Box Overlay):** A transparent click-through overlay aligned to the captured monitor/window that renders translated text boxes directly over detected OCR block coordinates `(x, y, w, h)` using legible flat backdrops sampled from surrounding box borders and automatic text fitting.
+- **UI-OVR-2 (Floating Subtitle Lens — secondary / optional):** A minimal, frameless, resizable, translucent window showing the current translated dialogue (with optional source text toggle), configurable font size, background opacity, and plain high-contrast text styling for users who prefer fixed-position subtitles.
 
 - **UI-OVR-3 (Click-through safety and recovery):** When click-through is enabled on the Subtitle Lens or In-Place Overlay, mouse clicks must reach the underlying game or reader. Users must always be able to unlock, dismiss (`Escape` for snip overlays), reposition, or close overlays via global hotkey or the main control window so an overlay can never become unreachable.
 

@@ -72,7 +72,7 @@ Run before milestones and releases on real OS sessions (Linux Wayland during act
 
 ## 3. OCR and translation quality evaluation
 
-Treat model quality separately from CI pass/fail tests using a small, versioned synthetic/licensed benchmark set (VN dialogue boxes, RPG menus, vertical manga panels across JP/KR/ZH):
+Treat model quality separately from CI pass/fail tests using a small, versioned synthetic/licensed benchmark set (game dialogue boxes, RPG menus, vertical manga panels across JP/KR/ZH):
 
 - Track OCR character accuracy, reading-order correctness, end-to-end p50/p95 latency, and memory footprint per OCR engine (`Windows.Media.Ocr`, ONNX RapidOCR, optional `manga-ocr`, opt-in Vision-LLM).
 - Compare translations with and without rolling context/glossary against a fixed rubric before adding context complexity.

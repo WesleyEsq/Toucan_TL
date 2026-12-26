@@ -6,9 +6,9 @@
 
 ## 1. The problem and product vision
 
-Entertainment from Japan, South Korea, and China—visual novels, RPGs, indie games, manga, and digital publications—continues to grow worldwide, yet language barriers remain high. Machine translation itself is largely a solved problem, and enthusiast tools (memory hookers, script extractors, custom OCR pipelines) already exist.
+Entertainment from Japan, South Korea, and China—RPGs, indie games, emulators, manga, and digital publications—continues to grow worldwide, yet language barriers remain high. Machine translation itself is largely a solved problem, and specialist tools (memory hookers for visual novels, script extractors, custom OCR pipelines) already exist.
 
-The real gap is usability and compatibility. Memory hooks break across updates, fail on emulators and proprietary game engines, and demand technical configuration that excludes everyday users. Scanned documents and manga have no accessible text stream at all.
+The real gap is usability, visual polish, and universal compatibility. Memory hooks excel inside dedicated visual novel suites with years of engine-specific reverse engineering, yet they break across updates, fail on emulators, menus, textures, and unhookable game engines, and demand technical setup that excludes everyday users. Manga, scanned documents, and spontaneous on-screen media have no accessible text stream at all.
 
 Optical Character Recognition (OCR) is the universal fallback: it is inherently less exact than direct text extraction, but it works on anything visible on screen. ToucanTL focuses on making OCR-based translation effortless, fast, and reliable—a tool that simply sees the screen and translates, while keeping its core pipeline decoupled so additional text sources (documents, web pages, or direct text hooks) can plug in later.
 
@@ -18,7 +18,7 @@ Optical Character Recognition (OCR) is the universal fallback: it is inherently 
 
 - **Zero-friction user experience:** An everyday user should download a single installer, pick languages, select a screen area or hit a hotkey, and read translations without touching a terminal, game hooks, or complex scripts.
 
-- **Windows-first product, Linux-native development:** Most PC gamers and visual novel readers are on Windows, so Windows 10/11 compatibility, native capture, and crisp overlays are primary product requirements. Development currently happens on Linux (Wayland), so OS-specific capture, overlay, and keyring code stays cleanly isolated behind Rust platform traits so both platforms build and run cleanly.
+- **Windows-first product, Linux-native development:** Most PC gamers and manga readers are on Windows, so Windows 10/11 compatibility, native capture, and crisp overlays are primary product requirements. Development currently happens on Linux (Wayland), so OS-specific capture, overlay, and keyring code stays cleanly isolated behind Rust platform traits so both platforms build and run cleanly.
 
 - **Local-first by default, vision-capable when needed:** Screen capture, cropping, frame diffing, and baseline OCR run locally in memory. Sending cropped screenshots directly to a multimodal Vision LLM is supported strictly as an opt-in provider mode for stylized fonts, vertical manga, or complex game HUDs where local OCR struggles.
 
@@ -38,8 +38,8 @@ ToucanTL is built in deliberate stages so each phase yields a shippable, testabl
 
 Deliver a fast, reliable Tauri v2 desktop application (Rust backend + Web UI) for Windows and Linux Wayland:
 
-- Continuous region watch with a floating subtitle lens for visual novels and RPG dialogue boxes.
-- On-demand hotkey snip/capture with in-place bounding-box overlays for RPG menus, HUDs, and manga pages.
+- On-demand hotkey snip/capture with in-place bounding-box overlays (primary display mode) for manga pages, RPG menus, HUDs, and on-screen text.
+- Continuous region watch (with in-place or optional floating subtitle lens) for recurring game dialogue boxes and subtitles.
 - Docked/second-monitor panel for source/translation inspection, history, accessibility, and strict Wayland fallback.
 - Local OCR (Windows built-in OCR on Windows; lightweight ONNX CJK/manga models cross-platform) plus optional Vision LLM translation.
 - Cloud BYOK providers (LLM and traditional MT), local traditional MT, and local LLM integration via standard OpenAI-compatible HTTP endpoints (without embedding heavy LLM runtimes inside the app).
@@ -66,7 +66,7 @@ Extend the same translation core and gateway to adjacent workflows without compr
 
 To ship a high-quality first release rather than stalling on breadth, the following are explicitly outside v1 scope:
 
-- **DirectX/Vulkan DLL injection for legacy exclusive fullscreen:** Injecting into game processes triggers anti-cheat bans. ToucanTL targets Windowed and Borderless Fullscreen modes.
+- **Process memory hooking and DirectX/Vulkan DLL injection:** ToucanTL does not compete with veteran memory-hooking suites (such as LunaTranslator or Textractor) at game-engine reverse engineering, and never injects into game processes (avoiding anti-cheat bans and antivirus false positives). It targets Windowed and Borderless Fullscreen apps via OS capture and clean visual OCR—which still handles casual dialogue boxes decently while excelling on manga, menus, emulators, and unhookable games.
 - **Bundling local LLM runtimes (`llama.cpp`, CUDA/Vulkan redistributables):** Local LLMs are supported by connecting to external local servers (Ollama, LM Studio, `llama-server`) over HTTP.
 - **Built-in text-to-speech synthesis:** Screen-reader accessibility is supported cleanly in the UI, while dedicated TTS remains external.
 - **Cloud Gateway, accounts, and billing in v1:** Documented now so client provider interfaces stay compatible, but implemented in Phase 2 after validating the desktop client.

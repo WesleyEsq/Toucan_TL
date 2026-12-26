@@ -24,7 +24,7 @@ The majority of end users run Windows 10/11, while active development takes plac
 Real games and manga do not behave like a single static dialogue box. ToucanTL supports two complementary capture triggers that share the same OCR and translation pipeline:
 
 1. **Continuous Region Watch (Auto mode):**
-   - User selects a persistent region (for example, a visual novel dialogue box or subtitle bar) and starts watching.
+   - User selects a persistent region (for example, a game dialogue box or subtitle bar) and starts watching.
    - The pipeline polls or consumes frames from the capture stream, drops unchanged frames via image-diff gating, runs OCR on changes, waits for text stability (to skip partially typed dialogue), and updates the overlay automatically.
 
 2. **On-Demand Hotkey Snip / Full-Screen Translate (Manual mode):**
@@ -65,7 +65,7 @@ The frontend manages dedicated Tauri windows so each display mode fits its use c
 
 - Transparent, topmost, click-through overlays use standard Win32 extended window styles: `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`.
 - **No DLL injection:** ToucanTL never hooks or injects into DirectX/Vulkan/OpenGL game processes. That avoids anti-cheat bans and game crashes.
-- **Fullscreen policy:** Overlays render reliably over **Windowed** and **Borderless Fullscreen** games (standard across modern engines, visual novels, and emulators). Legacy Exclusive Fullscreen games cannot display desktop overlays without injection; the UI clearly advises switching those games to Borderless Windowed or using a second monitor.
+- **Fullscreen policy:** Overlays render reliably over **Windowed** and **Borderless Fullscreen** games (standard across modern engines, indie games, and emulators). Legacy Exclusive Fullscreen games cannot display desktop overlays without injection; the UI clearly advises switching those games to Borderless Windowed or using a second monitor.
 
 ### Self-OCR prevention on Windows
 

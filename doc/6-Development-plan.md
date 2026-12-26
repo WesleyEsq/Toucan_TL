@@ -17,8 +17,8 @@ Status: planning. ToucanTL is built in sequential phases so each milestone produ
 Because active development runs on Linux Wayland while Windows is the primary user platform, prove the core pipeline bottlenecks before building polish:
 
 - Implement the Linux Wayland capture backend (`xdg-desktop-portal` ScreenCast + PipeWire via `ashpd`) returning in-memory frames.
-- Integrate cross-platform ONNX OCR (`ort` with RapidOCR/PaddleOCR-ONNX models for Japanese, Korean, and Chinese) and benchmark latency, RAM usage, and accuracy on horizontal and vertical text.
-- Verify Tauri v2 transparent overlay windows, bounding-box positioning, and DPI scaling behavior on the reference Linux desktop.
+- Integrate cross-platform ONNX OCR (`ort` with RapidOCR/PaddleOCR-ONNX models for Japanese, Korean, and Chinese) and benchmark latency, RAM usage, bounding-box accuracy, reading order, and horizontal/vertical text support (required for the primary In-Place Overlay).
+- Verify Tauri v2 transparent overlay windows, In-Place Bounding-Box rendering first (noting Wayland On-Demand Snip vs. Continuous Watch constraints), and DPI scaling behavior on the reference Linux desktop, following [9-UI-Design-Direction.md](9-UI-Design-Direction.md).
 - Record baseline hardware benchmarks (CPU, GPU, RAM, capture-to-OCR latency, OCR-to-translation latency) to set concrete release budgets.
 
 ---
