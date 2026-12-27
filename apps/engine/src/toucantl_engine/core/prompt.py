@@ -44,6 +44,22 @@ class ChatMessage:
         return {"role": self.role, "content": self.content}
 
 
+def build_single_line_message(
+    *,
+    target_lang: LanguageCode,
+    text: str,
+) -> ChatMessage:
+    """Assemble Hy-MT3's official single-turn user prompt (no system prompt, 1:1 output)."""
+    tgt_name = language_display_name(target_lang)
+    return ChatMessage(
+        role="user",
+        content=(
+            f"Translate the following text into {tgt_name}. Note that you only need to output "
+            f"the translated result, without additional explanation: {text}"
+        ),
+    )
+
+
 def build_translation_messages(
     *,
     source_lang: LanguageCode,

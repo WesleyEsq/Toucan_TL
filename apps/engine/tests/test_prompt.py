@@ -6,11 +6,21 @@ import json
 import unittest
 
 from toucantl_engine.core.errors import ProviderError
-from toucantl_engine.core.prompt import build_translation_messages, parse_translation_array
+from toucantl_engine.core.prompt import (
+    build_single_line_message,
+    build_translation_messages,
+    parse_translation_array,
+)
 from toucantl_engine.core.types import LanguageCode
 
 
 class PromptTest(unittest.TestCase):
+    def test_build_single_line_message_uses_full_language_name_no_json(self) -> None:
+        msg = build_single_line_message(target_lang=LanguageCode("en"), text="食堂")
+        self.assertEqual(msg.role, "user")
+        self.assertIn("English", msg.content)
+        self.assertTrue(msg.content.endswith("食堂"))
+
     def test_build_translation_messages_frames_ocr_as_untrusted_json(self) -> None:
         system, user = build_translation_messages(
             source_lang=LanguageCode("ja"),

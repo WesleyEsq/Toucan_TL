@@ -94,6 +94,44 @@ class OpenAiCompatProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.usage.unit, UsageUnit.TOKENS)
         self.assertEqual(result.usage.amount, 42)
 
+    async def test_single_line_mode_preserves_order_and_sums_tokens(self) -> None:
+        seen_messages: list[list[dict[str, str]]] = []
+
+        async def fake_post(
+            _url: str, headers: dict[str, str], body: dict[str, Any], _timeout: float
+        ) -> tuple[int, str]:
+            self.assertEqual(headers["Authorization"], "Bearer local-secret")
+            self.assertEqual(body["temperature"], 0.0)
+            seen_messages.append(body["messages"])
+            prompt = body["messages"][0]["content"]
+            reply = "Canteen" if prompt.endswith("食堂") else "Level: 1"
+            return (
+                200,
+                json.dumps(
+                    {
+                        "choices": [{"message": {"content": f"  {reply}  "}}],
+                        "usage": {"total_tokens": 12},
+                    }
+                ),
+            )
+
+        provider = OpenAiCompatProvider(
+            provider_id="builtin_hymt3",
+            base_url="http://127.0.0.1:18089/v1",
+            model="Hy-MT3-1.8B",
+            api_key=SecretString("local-secret"),
+            prompt_style="single_line",
+            max_concurrency=2,
+            post_json=fake_post,
+        )
+        result = await provider.translate(_request("食堂", "レベル：1"))
+
+        self.assertEqual(len(seen_messages), 2)
+        self.assertEqual(seen_messages[0][0]["role"], "user")
+        self.assertEqual(result.translated_blocks, ("Canteen", "Level: 1"))
+        self.assertEqual(result.usage.unit, UsageUnit.TOKENS)
+        self.assertEqual(result.usage.amount, 24)
+
     async def test_translate_maps_http_errors_to_typed_codes(self) -> None:
         cases = [
             (401, "auth_failed"),

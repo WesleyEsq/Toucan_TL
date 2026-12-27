@@ -1,0 +1,303 @@
+"""SHA-256 verified streaming downloader and `llama-server` asset resolution."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import os
+import re
+import sys
+import tarfile
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from toucantl_engine.core.errors import StorageError
+from toucantl_engine.ocr.models import default_models_dir, sha256_file
+
+LlamaBackend = Literal["cpu", "vulkan"]
+ProgressCallback = Callable[[int, int], None]
+
+HYMT3_PACK_ID = "hymt3-1.8b-q4_k_m"
+HYMT3_FILENAME = "Hy-MT3-1.8B-Q4_K_M.gguf"
+HYMT3_URL = "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf"
+
+# Pin checksum once a specific revision is locked for release; None allows initial opt-in fetch.
+HYMT3_EXPECTED_SHA256: str | None = None
+
+_LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15"
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadAsset:
+    """Remote artifact descriptor for verified streaming download."""
+
+    id: str
+    filename: str
+    url: str
+    sha256: str | None = None
+
+
+def default_hymt3_dir() -> Path:
+    """Return the OS app-data directory holding the offline `Hy-MT3-1.8B` pack."""
+    return default_models_dir() / "hymt3"
+
+
+def default_llama_runtime_dir(backend: LlamaBackend = "cpu") -> Path:
+    """Return the OS app-data directory holding the standalone `llama-server` binary."""
+    return default_models_dir() / "llama_server" / backend
+
+
+def find_llama_server_binary(root: Path) -> Path | None:
+    """Locate the `llama-server` executable inside an extracted runtime directory."""
+    if not root.is_dir():
+        return None
+    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    for candidate in root.rglob(exe_name):
+        if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+            return candidate
+    return None
+
+
+def llama_release_asset_pattern(platform: str, backend: LlamaBackend) -> re.Pattern[str]:
+    """Return the filename regex for official `ggml-org/llama.cpp` prebuilt binaries."""
+    if platform == "win32":
+        if backend == "vulkan":
+            return re.compile(r"^llama-.+-bin-win-vulkan-x64\.zip$")
+        return re.compile(r"^llama-.+-bin-win-cpu-x64\.zip$")
+    if backend == "vulkan":
+        return re.compile(r"^llama-.+-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$")
+    return re.compile(r"^llama-.+-bin-ubuntu-x64\.(tar\.gz|zip)$")
+
+
+def is_local_hymt3_installed(backend: LlamaBackend = "cpu") -> bool:
+    """Return True when both `llama-server` for `backend` and `Hy-MT3-1.8B` GGUF exist."""
+    model_path = default_hymt3_dir() / HYMT3_FILENAME
+    binary = find_llama_server_binary(default_llama_runtime_dir(backend))
+    return model_path.is_file() and model_path.stat().st_size > 0 and binary is not None
+
+
+def _import_httpx() -> Any:
+    try:
+        import httpx  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise StorageError(
+            "Model downloads require `httpx`. Install with `pip install -e '.[translate]'`.",
+            code="downloader_dependency_missing",
+        ) from exc
+    return httpx
+
+
+async def download_file_verified(
+    asset: DownloadAsset,
+    dest_dir: Path,
+    *,
+    on_progress: ProgressCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
+    client: Any = None,
+) -> Path:
+    """Stream `asset` into a `.part` file, verify optional SHA-256, and move atomically."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / asset.filename
+
+    if dest.is_file() and dest.stat().st_size > 0:
+        if asset.sha256 is None:
+            return dest
+        actual = await asyncio.to_thread(sha256_file, dest)
+        if actual == asset.sha256.lower():
+            return dest
+
+    owns_client = client is None
+    if owns_client:
+        httpx_mod = _import_httpx()
+        client = httpx_mod.AsyncClient(follow_redirects=True, timeout=300.0)
+
+    tmp = dest_dir / f".{asset.filename}.part"
+    digest = hashlib.sha256()
+    written = 0
+
+    try:
+        async with client.stream("GET", asset.url, follow_redirects=True) as resp:
+            if resp.status_code >= 400:
+                raise StorageError(
+                    f"download failed for '{asset.id}' (HTTP {resp.status_code})",
+                    code="download_http_error",
+                )
+            total = int(resp.headers.get("content-length") or 0)
+            with tmp.open("wb") as handle:
+                async for chunk in resp.aiter_bytes(chunk_size=1024 * 256):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise StorageError(
+                            f"download cancelled for '{asset.id}'",
+                            code="download_cancelled",
+                        )
+                    if not chunk:
+                        continue
+                    handle.write(chunk)
+                    digest.update(chunk)
+                    written += len(chunk)
+                    if on_progress is not None:
+                        on_progress(written, total)
+
+        if asset.sha256 is not None:
+            actual = digest.hexdigest()
+            if actual != asset.sha256.lower():
+                raise StorageError(
+                    f"checksum mismatch for '{asset.id}' "
+                    f"(expected {asset.sha256[:12]}..., got {actual[:12]}...)",
+                    code="model_checksum_mismatch",
+                )
+
+        os.replace(tmp, dest)
+        return dest
+    except StorageError:
+        _cleanup_part(tmp)
+        raise
+    except Exception as exc:
+        _cleanup_part(tmp)
+        raise StorageError(
+            f"download error for '{asset.id}': {exc}",
+            code="download_error",
+        ) from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+def _cleanup_part(path: Path) -> None:
+    if path.exists():
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def extract_llama_archive(archive_path: Path, dest_dir: Path) -> Path:
+    """Safely extract a `llama.cpp` zip or tar.gz archive and return the `llama-server` path."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    root_resolved = dest_dir.resolve()
+
+    if archive_path.name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.infolist():
+                target = (dest_dir / member.filename).resolve()
+                if (
+                    not str(target).startswith(str(root_resolved) + os.sep)
+                    and target != root_resolved
+                ):
+                    raise StorageError(
+                        f"unsafe archive entry rejected: {member.filename}",
+                        code="archive_unsafe_path",
+                    )
+            zf.extractall(dest_dir)
+    else:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                target = (dest_dir / member.name).resolve()
+                if (
+                    not str(target).startswith(str(root_resolved) + os.sep)
+                    and target != root_resolved
+                ):
+                    raise StorageError(
+                        f"unsafe archive entry rejected: {member.name}",
+                        code="archive_unsafe_path",
+                    )
+            tf.extractall(dest_dir, filter="data")
+
+    if sys.platform != "win32":
+        for candidate in dest_dir.rglob("llama-server"):
+            if candidate.is_file():
+                candidate.chmod(candidate.stat().st_mode | 0o111)
+
+    binary = find_llama_server_binary(dest_dir)
+    if binary is None:
+        raise StorageError(
+            f"extracted archive missing llama-server executable: {archive_path.name}",
+            code="archive_missing_binary",
+        )
+    return binary
+
+
+async def resolve_llama_release_asset(
+    backend: LlamaBackend,
+    *,
+    platform: str | None = None,
+    client: Any = None,
+) -> DownloadAsset:
+    """Find the most recent official `llama.cpp` archive matching OS and backend."""
+    target_platform = platform if platform is not None else sys.platform
+    pattern = llama_release_asset_pattern(target_platform, backend)
+
+    owns_client = client is None
+    if owns_client:
+        httpx_mod = _import_httpx()
+        client = httpx_mod.AsyncClient(follow_redirects=True, timeout=30.0)
+
+    try:
+        resp = await client.get(
+            _LLAMA_RELEASES_API,
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        if resp.status_code >= 400:
+            raise StorageError(
+                f"failed to query llama.cpp releases (HTTP {resp.status_code})",
+                code="release_lookup_failed",
+            )
+        releases = resp.json()
+        for release in releases if isinstance(releases, list) else []:
+            for asset in release.get("assets", []):
+                name = str(asset.get("name", ""))
+                url = str(asset.get("browser_download_url", ""))
+                if pattern.match(name) and url:
+                    return DownloadAsset(id=f"llama-server-{backend}", filename=name, url=url)
+        raise StorageError(
+            f"no prebuilt llama.cpp archive found for {target_platform}/{backend}",
+            code="release_asset_not_found",
+        )
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def download_hymt3_pack(
+    *,
+    backend: LlamaBackend = "cpu",
+    on_progress: Callable[[str, int, int], None] | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> tuple[Path, Path]:
+    """Ensure both `llama-server` (`backend`) and `Hy-MT3-1.8B-Q4_K_M.gguf` are installed."""
+    runtime_dir = default_llama_runtime_dir(backend)
+    binary = find_llama_server_binary(runtime_dir)
+    if binary is None:
+        asset = await resolve_llama_release_asset(backend)
+        archive = await download_file_verified(
+            asset,
+            runtime_dir,
+            on_progress=(
+                (lambda done, total: on_progress("runtime", done, total))
+                if on_progress is not None
+                else None
+            ),
+            cancel_event=cancel_event,
+        )
+        binary = await asyncio.to_thread(extract_llama_archive, archive, runtime_dir)
+        _cleanup_part(archive)
+
+    model_asset = DownloadAsset(
+        id=HYMT3_PACK_ID,
+        filename=HYMT3_FILENAME,
+        url=HYMT3_URL,
+        sha256=HYMT3_EXPECTED_SHA256,
+    )
+    model_path = await download_file_verified(
+        model_asset,
+        default_hymt3_dir(),
+        on_progress=(
+            (lambda done, total: on_progress("model", done, total))
+            if on_progress is not None
+            else None
+        ),
+        cancel_event=cancel_event,
+    )
+    return binary, model_path

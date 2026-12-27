@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from toucantl_engine.core.errors import ProviderError
-from toucantl_engine.core.prompt import build_translation_messages, parse_translation_array
+from toucantl_engine.core.prompt import (
+    build_single_line_message,
+    build_translation_messages,
+    parse_translation_array,
+)
 from toucantl_engine.core.types import SecretString
 from toucantl_engine.providers import (
     ProviderCapabilities,
@@ -18,6 +23,7 @@ from toucantl_engine.providers import (
     UsageUnit,
 )
 
+PromptStyle = Literal["batch_json", "single_line"]
 PostJsonFn = Callable[[str, dict[str, str], dict[str, Any], float], Awaitable[tuple[int, str]]]
 
 
@@ -69,6 +75,8 @@ class OpenAiCompatProvider:
         model: str,
         api_key: SecretString | None = None,
         timeout_s: float = 15.0,
+        prompt_style: PromptStyle = "batch_json",
+        max_concurrency: int = 2,
         post_json: PostJsonFn | None = None,
     ) -> None:
         trimmed_model = model.strip()
@@ -79,6 +87,8 @@ class OpenAiCompatProvider:
         self._model = trimmed_model
         self._api_key = api_key
         self._timeout_s = max(1.0, min(120.0, timeout_s))
+        self._prompt_style: PromptStyle = prompt_style
+        self._max_concurrency = max(1, min(8, max_concurrency))
         self._custom_post = post_json
         self._httpx_client: Any = None
         self._capabilities = ProviderCapabilities(
@@ -105,6 +115,14 @@ class OpenAiCompatProvider:
             self._httpx_client = None
             await client.aclose()
 
+    def _build_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key is not None:
+            raw_key = self._api_key.expose_secret().strip()
+            if raw_key:
+                headers["Authorization"] = f"Bearer {raw_key}"
+        return headers
+
     async def translate(self, request: TranslationRequest) -> TranslationResult:
         if not request.blocks:
             return TranslationResult(
@@ -113,6 +131,10 @@ class OpenAiCompatProvider:
                 translated_blocks=(),
                 usage=UsageReport(unit=UsageUnit.TOKENS, amount=0),
             )
+
+        headers = self._build_headers()
+        if self._prompt_style == "single_line":
+            return await self._translate_single_line(request, headers)
 
         system_msg, user_msg = build_translation_messages(
             source_lang=request.source_lang,
@@ -125,11 +147,6 @@ class OpenAiCompatProvider:
             "temperature": 0.1,
             "messages": [system_msg.to_dict(), user_msg.to_dict()],
         }
-        headers = {"Content-Type": "application/json"}
-        if self._api_key is not None:
-            raw_key = self._api_key.expose_secret().strip()
-            if raw_key:
-                headers["Authorization"] = f"Bearer {raw_key}"
 
         status_code, raw_text = await self._send_post(headers, body)
         _raise_for_status(status_code)
@@ -144,6 +161,47 @@ class OpenAiCompatProvider:
             usage=UsageReport(
                 unit=UsageUnit.TOKENS if token_count is not None else UsageUnit.UNAVAILABLE,
                 amount=token_count,
+            ),
+        )
+
+    async def _translate_single_line(
+        self,
+        request: TranslationRequest,
+        headers: dict[str, str],
+    ) -> TranslationResult:
+        sem = asyncio.Semaphore(self._max_concurrency)
+
+        async def run_one(text: str) -> tuple[str, int | None]:
+            if not text.strip():
+                return "", 0
+            msg = build_single_line_message(target_lang=request.target_lang, text=text)
+            body: dict[str, Any] = {
+                "model": self._model,
+                "temperature": 0.0,
+                "max_tokens": 160,
+                "messages": [msg.to_dict()],
+            }
+            async with sem:
+                status_code, raw_text = await self._send_post(headers, body)
+            _raise_for_status(status_code)
+            content, tokens = _extract_completion_content(raw_text)
+            return content.strip(), tokens
+
+        pairs = await asyncio.gather(*(run_one(b.text) for b in request.blocks))
+        translated = tuple(text for text, _ in pairs)
+        token_values = [tok for _, tok in pairs]
+        total_tokens = (
+            sum(t for t in token_values if t is not None)
+            if all(t is not None for t in token_values)
+            else None
+        )
+        return TranslationResult(
+            session_id=request.session_id,
+            seq_id=request.seq_id,
+            translated_blocks=translated,
+            usage=UsageReport(
+                unit=UsageUnit.TOKENS if total_tokens is not None else UsageUnit.UNAVAILABLE,
+                amount=total_tokens,
             ),
         )
 
@@ -197,9 +255,7 @@ def _raise_for_status(status_code: int) -> None:
     )
 
 
-def _parse_chat_completion(
-    raw_text: str, *, expected_count: int
-) -> tuple[tuple[str, ...], int | None]:
+def _extract_completion_content(raw_text: str) -> tuple[str, int | None]:
     try:
         payload = json.loads(raw_text)
     except json.JSONDecodeError as exc:
@@ -227,5 +283,12 @@ def _parse_chat_completion(
         if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 0:
             token_count = raw_total
 
+    return content, token_count
+
+
+def _parse_chat_completion(
+    raw_text: str, *, expected_count: int
+) -> tuple[tuple[str, ...], int | None]:
+    content, token_count = _extract_completion_content(raw_text)
     translated = parse_translation_array(content, expected_count=expected_count)
     return translated, token_count
