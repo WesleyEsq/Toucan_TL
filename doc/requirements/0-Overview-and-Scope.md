@@ -53,7 +53,7 @@ In Phase 2, ToucanTL adds an independent, cloud-agnostic managed API Gateway so 
 ### Explicitly out of scope
 
 - DirectX/Vulkan/OpenGL DLL injection or game memory hooking for legacy exclusive fullscreen modes.
-- Bundling PyTorch/CUDA or local LLM runtimes (`llama.cpp`, Vulkan SDKs) inside the desktop installer.
+- Bundling PyTorch, CUDA, or multi-GB LLM weights inside the base desktop installer (optional offline `Hy-MT3-1.8B` + standalone `llama-server` downloads on demand).
 - Built-in text-to-speech synthesis.
 - Unbounded capture/translation queues or autonomous AI edits to durable user glossaries.
 

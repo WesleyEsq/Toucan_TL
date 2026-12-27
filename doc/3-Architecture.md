@@ -30,9 +30,9 @@ The desktop client never requires the Cloud Gateway to function. From the Python
   - `src/toucantl_engine/core/`: Pure domain types, state machine, `EngineService` orchestrator, coordinate geometry, reading-order sorting, interior-mode color sampling, OCR post-processing (noise filter, furigana cover-up masking, bubble merging), `FrameGate`/`LatestFrameSlot`, `BoundedTextCache`, `TranslationSession` (partial per-block caching, newest-line cancellation), context/glossary rules, and pure prompt assembly.
   - `src/toucantl_engine/capture/`: `CaptureSource` protocol and OS capture adapters.
   - `src/toucantl_engine/ocr/`: Split `TextDetector` and `TextRecognizer` protocols composed into `OcrPipeline`, plus ONNX model management.
-  - `src/toucantl_engine/providers/`: Two lean Phase 1 `TranslationProvider` adapters — `CTranslate2Provider` (warm CPU-only INT8 NMT baseline, zero VRAM) and `OpenAiCompatProvider` (persistent `httpx.AsyncClient(http2=True)` pool for BYOK clouds and external Ollama/LM Studio servers) — plus room for opt-in Vision LLMs and the Phase 2 Gateway client behind the same protocol.
-  - `src/toucantl_engine/storage/`: Shared SHA-256 verified model registry (OCR + optional NMT packs), atomic `settings.json`, thin `sqlite3` glossary/profile repository, and OS `keyring` secret store.
-  - `src/toucantl_engine/cli/`: Terminal subcommands (`ocr`, `bench`, `bench-translate`) and a thin NDJSON stdio router (`serve`) delegating strictly to `EngineService`.
+  - `src/toucantl_engine/providers/`: Single unified `OpenAiCompatProvider` (persistent `httpx.AsyncClient(http2=True)` pool) serving all modes — built-in offline `Hy-MT3-1.8B` (via on-demand managed `llama-server`, CPU default or optional Vulkan GPU), external local servers (Ollama, LM Studio, `llama-server`), Cloud BYOK, and later the Phase 2 Gateway client — plus `llama_sidecar.py` to supervise the optional local server.
+  - `src/toucantl_engine/storage/`: Shared SHA-256 verified streaming downloader (OCR + optional `Hy-MT3-1.8B` / `llama-server` pack), atomic `settings.json`, thin `sqlite3` glossary/profile repository, and OS `keyring` secret store.
+  - `src/toucantl_engine/cli/`: Terminal subcommands (`ocr`, `bench`) and a thin NDJSON stdio router (`serve`) delegating strictly to `EngineService`.
 - `services/gateway/` *(Phase 2)*: Cloud API Gateway service, auth, credit ledger, caching, and Dockerfiles.
 - `infra/` *(Phase 2)*: Cloud-agnostic Terraform modules (`infra/oci/`, etc.) and `docker-compose.yml` deployment definitions.
 
@@ -64,16 +64,17 @@ Capture Stream (10 FPS PipeWire / WGC) OR On-Demand Hotkey Snip
   -> Interior-Mode Color Sampler & Reading-Order Sorter
   -> TranslationSession (partial per-block 256-entry LRU cache -> uncached misses only;
      session_id, seq_id, 1 in-flight + 1 waiting, cancellation)
-  -> Warm TranslationProvider (CTranslate2 CPU INT8 NMT | httpx HTTP/2 LLM | Phase 2 Gateway)
+  -> Warm OpenAiCompatProvider (httpx HTTP/2 pool:
+     Built-in Hy-MT3-1.8B llama-server | External Ollama/LM Studio | Cloud BYOK | Phase 2 Gateway)
   -> NDJSON stdout event -> Tauri Relay -> Collision-Clamped In-Place Overlay Renderer
 ```
 
 ### Pipeline invariants
 
-- **Warm lifetime, zero per-frame cold starts:** Heavy resources initialize once on startup or provider switch and stay warm across frames: ONNX OCR models in RAM, the active `CTranslate2` INT8 NMT translator + tokenizer in system RAM (zero VRAM, capped CPU `intra_threads`), or a single persistent `httpx.AsyncClient(http2=True)` socket pool (users running Ollama can set `OLLAMA_KEEP_ALIVE` on their server to avoid idle unloads on `/v1/chat/completions`).
+- **Warm lifetime, zero per-frame cold starts:** Heavy resources initialize once on startup or provider switch and stay warm across frames: ONNX OCR models in RAM, the optional managed `llama-server` hosting `Hy-MT3-1.8B-Q4_K_M` (CPU default with zero VRAM or optional Vulkan GPU), and a single persistent `httpx.AsyncClient(http2=True)` socket pool (users running Ollama can set `OLLAMA_KEEP_ALIVE` on their server to avoid idle unloads on `/v1/chat/completions`).
 - **Source-agnostic translation requests:** `TranslationSession` accepts normalized text-block requests (not raw screenshots, except when a Vision-capable adapter is explicitly chosen). This lets future document/PDF parsers feed the exact same session and glossary layer.
 - **Partial per-block caching:** `TranslationSession` resolves cached OCR blocks in under 1 ms and dispatches only uncached blocks to the active provider before merging results in original reading order—cutting latency and token spend on menus and partially updated HUDs.
-- **Non-blocking async execution:** CPU-bound OCR inference, `CTranslate2` decoding, and image diffing run via `asyncio.to_thread()` so cancellation and control commands stay responsive.
+- **Non-blocking async execution:** CPU-bound OCR inference and image diffing run via `asyncio.to_thread()`, while HTTP translation runs asynchronously so cancellation and control commands stay responsive.
 - **Newest-line priority in continuous mode:** At most one translation request is in flight and at most one newer stable request waits in the slot. Newer stable text replaces the waiting slot and cancels the in-flight task if supported.
 - **Stale-response rejection:** Every request carries `(session_id, seq_id)`. Responses from an older session or older sequence number are dropped before reaching the UI.
 - **Configuration invalidation:** Changing provider, model, language pair, capture region, or context state bumps the session generation and cancels pending work.
@@ -96,9 +97,9 @@ Because In-Place Bounding-Box Overlay is the primary display mode, OCR is modele
 ## 6. Translation providers, context, and local storage
 
 - **Capability-based `TranslationProvider` protocol:** Advertises supported language pairs, context/glossary support, Vision input support, streaming, cancellation, and usage reporting mode (tokens, characters, credits, local estimate, or unavailable).
-- **Supported categories (two lean Phase 1 adapters):**
-  - **Offline CPU NMT (`CTranslate2Provider`):** Zero-account, zero-API-key offline baseline using `ctranslate2` (`device="cpu"`, `compute_type="int8"`, `beam_size=1`) with commercially permissive downloadable packs (`OPUS-MT` CC-BY-4.0 / `M2M100` MIT, empirically benchmarked on East Asian games and manga). Keeps all weights in system RAM (zero VRAM contention with games) and maps 1 string in to 1 string out with zero JSON-parsing fragility.
-  - **HTTP OpenAI-Compatible (`OpenAiCompatProvider`):** Single persistent `httpx.AsyncClient(http2=True)` adapter covering both BYOK cloud LLMs (OpenAI, DeepSeek, OpenRouter, etc.) and external local servers (Ollama, LM Studio, `llama-server`).
+- **Supported categories (one unified Phase 1 HTTP protocol):**
+  - **Built-in Offline (`Hy-MT3-1.8B-Q4_K_M`, Apache 2.0):** Optional one-click download of a standalone `llama-server` binary + quantized GGUF (102 languages incl. JA/KO/ZH; CPU default at ~1.9 GB system RAM / 0 VRAM, or optional Vulkan GPU across AMD/Intel/NVIDIA at ~1.5 GB RAM / ~72–139 ms per block after warmup). Uses Hy-MT3's official 1:1 single-line prompt template (zero JSON-array failures) over loopback `/v1/chat/completions`.
+  - **External Local & Cloud BYOK (`OpenAiCompatProvider`):** Same persistent `httpx.AsyncClient(http2=True)` adapter covering Cloud BYOK LLMs (OpenAI, DeepSeek, OpenRouter, etc.) and external local servers (Ollama, LM Studio, `llama-server`).
   - **Later adapters on the same protocol:** Opt-in Vision LLMs, native Gemini / Cloud MT adapters, and the Phase 2 Managed Gateway.
 - **Storage & credentials:** Durable profiles, user-confirmed glossaries, and optional local cache/history live in **`toucantl.db`** (stdlib `sqlite3` in WAL mode, foreign keys and busy timeout enabled, owned exclusively by the Python engine—never accessed directly by Rust). Simple user preferences live in **`settings.json`** using atomic temp-file + `os.replace()` writes. API keys and gateway tokens live exclusively in OS-backed keychains (Windows Credential Manager, Linux SecretService/KWallet) via Python's `keyring` behind a `SecretStore` protocol.
 - **Two-part bounded context:** Session-scoped rolling dialogue window (fixed cap, clearable independently) paired with user-confirmed durable glossary entries (models never autonomously mutate durable facts).

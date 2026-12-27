@@ -67,7 +67,7 @@ Extend the same translation core and gateway to adjacent workflows without compr
 To ship a high-quality first release rather than stalling on breadth, the following are explicitly outside v1 scope:
 
 - **Process memory hooking and DirectX/Vulkan DLL injection:** ToucanTL does not compete with veteran memory-hooking suites (such as LunaTranslator or Textractor) at game-engine reverse engineering, and never injects into game processes (avoiding anti-cheat bans and antivirus false positives). It targets Windowed and Borderless Fullscreen apps via OS capture and clean visual OCR—which still handles casual dialogue boxes decently while excelling on manga, menus, emulators, and unhookable games.
-- **Bundling local LLM runtimes (`llama.cpp`, CUDA/Vulkan redistributables):** Local LLMs are supported by connecting to external local servers (Ollama, LM Studio, `llama-server`) over HTTP.
+- **Bundling PyTorch, CUDA, or multi-GB LLM weights inside the installer:** The base desktop installer stays lean (~100–150 MB). Offline translation uses an optional one-click download of a standalone `llama-server` binary plus `Hy-MT3-1.8B-Q4_K_M.gguf` (Apache 2.0, CPU default or optional Vulkan GPU) into app data; external local servers (Ollama, LM Studio, `llama-server`) and Cloud BYOK remain supported over the same HTTP protocol.
 - **Built-in text-to-speech synthesis:** Screen-reader accessibility is supported cleanly in the UI, while dedicated TTS remains external.
 - **Cloud Gateway, accounts, and billing in v1:** Documented now so client provider interfaces stay compatible, but implemented in Phase 2 after validating the desktop client.
 - **Browser extensions and localization team suites:** Kept strictly in Phase 3+.
