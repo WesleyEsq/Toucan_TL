@@ -1,13 +1,22 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { DataBoundary, TranslationConfig, TranslationMode } from "./types/ipc";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  DataBoundary,
+  Hymt3DownloadProgress,
+  LlamaBackend,
+  TranslationConfig,
+  TranslationMode,
+} from "./types/ipc";
 
-const DEFAULT_URLS: Record<Exclude<TranslationMode, "ocr_only">, string> = {
+const HYMT3_PROGRESS_EVENT = "hymt3_download_progress";
+
+const DEFAULT_URLS: Record<"local_openai" | "cloud_byok", string> = {
   local_openai: "http://127.0.0.1:11434/v1",
   cloud_byok: "https://api.openai.com/v1",
 };
 
-const DEFAULT_MODELS: Record<Exclude<TranslationMode, "ocr_only">, string> = {
+const DEFAULT_MODELS: Record<"local_openai" | "cloud_byok", string> = {
   local_openai: "qwen2.5:7b",
   cloud_byok: "gpt-4o-mini",
 };
@@ -23,6 +32,19 @@ function boundaryLabel(boundary: DataBoundary): string {
   }
 }
 
+function formatProgress(progress: Hymt3DownloadProgress): string {
+  if (progress.stage === "complete") return "Ready";
+  if (progress.stage === "error") return progress.error ?? "Download failed";
+  const prefix = progress.stage === "runtime" ? "Runtime" : "Model";
+  if (progress.total_bytes > 0) {
+    const pct = Math.min(100, Math.round((progress.done_bytes / progress.total_bytes) * 100));
+    const mb = (progress.done_bytes / (1024 * 1024)).toFixed(0);
+    return `${prefix}: ${pct}% (${mb} MB)`;
+  }
+  const mb = (progress.done_bytes / (1024 * 1024)).toFixed(0);
+  return `${prefix}: ${mb} MB`;
+}
+
 interface TranslatePanelProps {
   config: TranslationConfig | null;
   sourceLang: string;
@@ -30,26 +52,47 @@ interface TranslatePanelProps {
 }
 
 export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelProps) {
-  const [mode, setMode] = useState<TranslationMode>(config?.mode ?? "ocr_only");
+  const [mode, setMode] = useState<TranslationMode>(config?.mode ?? "builtin_hymt3");
+  const [llamaBackend, setLlamaBackend] = useState<LlamaBackend>(config?.llama_backend ?? "cpu");
   const [baseUrl, setBaseUrl] = useState(config?.base_url ?? DEFAULT_URLS.local_openai);
   const [model, setModel] = useState(config?.model ?? DEFAULT_MODELS.local_openai);
   const [targetLang, setTargetLang] = useState(config?.target_lang ?? "en");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState<Hymt3DownloadProgress | null>(null);
 
   useEffect(() => {
     if (!config) return;
     setMode(config.mode);
+    setLlamaBackend(config.llama_backend);
     setBaseUrl(config.base_url);
     setModel(config.model);
     setTargetLang(config.target_lang);
   }, [config]);
 
+  useEffect(() => {
+    let active = true;
+    const unlisten = listen<Hymt3DownloadProgress>(HYMT3_PROGRESS_EVENT, (event) => {
+      if (!active) return;
+      setProgress(event.payload);
+      if (event.payload.stage === "error" && event.payload.error) {
+        onError(event.payload.error);
+      }
+      if (event.payload.done && event.payload.stage === "complete") {
+        setSavedNotice("Downloaded");
+      }
+    });
+    return () => {
+      active = false;
+      unlisten.then((fn) => fn()).catch(() => {});
+    };
+  }, [onError]);
+
   const handleModeChange = (nextMode: TranslationMode) => {
     setMode(nextMode);
     setSavedNotice(null);
-    if (nextMode !== "ocr_only") {
+    if (nextMode === "local_openai" || nextMode === "cloud_byok") {
       setBaseUrl(DEFAULT_URLS[nextMode]);
       setModel(DEFAULT_MODELS[nextMode]);
     }
@@ -62,6 +105,7 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
     try {
       const params: Record<string, unknown> = {
         mode,
+        llama_backend: llamaBackend,
         base_url: baseUrl.trim(),
         model: model.trim(),
         source_lang: sourceLang,
@@ -71,13 +115,30 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
         params.api_key = apiKeyInput.trim();
       }
       await invoke("set_translation_config", { params });
-      // Clear secret input immediately after forwarding to the OS keyring.
       setApiKeyInput("");
       setSavedNotice("Saved");
     } catch (err: unknown) {
       onError(String(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    onError(null);
+    setSavedNotice(null);
+    try {
+      await invoke("download_hymt3", { llamaBackend });
+    } catch (err: unknown) {
+      onError(String(err));
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    try {
+      await invoke("cancel_hymt3_download");
+    } catch (err: unknown) {
+      onError(String(err));
     }
   };
 
@@ -93,8 +154,15 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
     }
   };
 
+  const isDownloading = (config?.downloading ?? false) || (progress !== null && !progress.done);
+  const installed = config?.hymt3_installed ?? false;
+  const pct =
+    progress && progress.total_bytes > 0
+      ? Math.min(100, Math.round((progress.done_bytes / progress.total_bytes) * 100))
+      : 0;
+
   const previewBoundary: DataBoundary =
-    mode === "ocr_only" ? "ocr_only" : mode === "local_openai" ? "local_only" : "cloud_text";
+    mode === "ocr_only" ? "ocr_only" : mode === "cloud_byok" ? "cloud_text" : "local_only";
   const boundaryClass =
     previewBoundary === "local_only"
       ? "badge badge-local"
@@ -114,13 +182,76 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
           value={mode}
           onChange={(e) => handleModeChange(e.target.value as TranslationMode)}
         >
-          <option value="ocr_only">OCR Only</option>
-          <option value="local_openai">Local (Ollama)</option>
+          <option value="builtin_hymt3">Offline (Hy-MT3)</option>
           <option value="cloud_byok">Cloud BYOK</option>
+          <option value="local_openai">External Local</option>
+          <option value="ocr_only">OCR Only</option>
         </select>
       </div>
 
-      {mode !== "ocr_only" && (
+      {mode === "builtin_hymt3" && (
+        <>
+          <div className="setting-row">
+            <label className="setting-label" htmlFor="tr-backend">
+              Device
+            </label>
+            <div className="header-row">
+              <select
+                id="tr-backend"
+                className="btn btn-sm"
+                value={llamaBackend}
+                disabled={isDownloading}
+                onChange={(e) => setLlamaBackend(e.target.value as LlamaBackend)}
+              >
+                <option value="cpu">CPU (0 VRAM)</option>
+                <option value="vulkan">Vulkan GPU</option>
+              </select>
+              <select
+                className="btn btn-sm"
+                aria-label="Target language"
+                value={targetLang}
+                onChange={(e) => setTargetLang(e.target.value)}
+              >
+                <option value="en">→ EN</option>
+                <option value="es">→ ES</option>
+                <option value="fr">→ FR</option>
+                <option value="de">→ DE</option>
+                <option value="pt">→ PT</option>
+              </select>
+            </div>
+          </div>
+
+          {isDownloading ? (
+            <div className="field-compact">
+              <div className="setting-row">
+                <span className="field-label">
+                  {progress ? formatProgress(progress) : "Starting…"}
+                </span>
+                <button type="button" className="btn btn-sm" onClick={handleCancelDownload}>
+                  Cancel
+                </button>
+              </div>
+              <div className="progress-track" aria-hidden="true">
+                <div className="progress-fill" style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          ) : !installed ? (
+            <div className="setting-row">
+              <span className="field-label">Hy-MT3-1.8B · Apache 2.0</span>
+              <button type="button" className="btn btn-sm btn-primary" onClick={handleDownload}>
+                Download (~1.2 GB)
+              </button>
+            </div>
+          ) : (
+            <div className="setting-row">
+              <span className="field-label">Hy-MT3-1.8B pack</span>
+              <span className="saved-note">Ready</span>
+            </div>
+          )}
+        </>
+      )}
+
+      {(mode === "local_openai" || mode === "cloud_byok") && (
         <>
           <div className="field-compact">
             <label className="field-label" htmlFor="tr-url">
@@ -188,7 +319,7 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            disabled={saving}
+            disabled={saving || isDownloading}
             onClick={handleSave}
           >
             {saving ? "Saving…" : "Save"}

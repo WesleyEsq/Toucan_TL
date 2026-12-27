@@ -5,9 +5,11 @@ from __future__ import annotations
 import unittest
 
 from toucantl_engine.core.geometry import (
+    crop_frame,
     infer_orientation,
     normalize_pixel_box,
     normalize_polygon,
+    remap_cropped_rect,
     sample_border_hex,
     sort_blocks_reading_order,
 )
@@ -120,6 +122,30 @@ class GeometryTest(unittest.TestCase):
         frame = CaptureFrame(w, h, PixelFormat.RGBA8, 0, bytes(buf))
         rect = NormalizedRect(0.25, 0.25, 0.5, 0.5)
         self.assertEqual(sample_border_hex(frame, rect), "#fcfcfc")
+
+    def test_crop_frame_slices_rgb_and_rgba_accurately(self) -> None:
+        # 4x4 RGB8 image where bottom-right 2x2 quadrant is bright green and rest is black.
+        w, h = 4, 4
+        buf = bytearray(w * h * 3)
+        for py in range(2, 4):
+            for px in range(2, 4):
+                idx = (py * w + px) * 3
+                buf[idx : idx + 3] = bytes((10, 220, 30))
+        frame = CaptureFrame(w, h, PixelFormat.RGB8, 123, bytes(buf))
+
+        cropped = crop_frame(frame, NormalizedRect(0.5, 0.5, 0.5, 0.5))
+        self.assertEqual((cropped.width, cropped.height), (2, 2))
+        self.assertEqual(cropped.format, PixelFormat.RGB8)
+        self.assertEqual(cropped.data, bytes((10, 220, 30)) * 4)
+
+    def test_remap_cropped_rect_maps_local_box_into_full_frame_space(self) -> None:
+        crop = NormalizedRect(0.2, 0.5, 0.6, 0.4)
+        local = NormalizedRect(0.5, 0.25, 0.5, 0.5)
+        remapped = remap_cropped_rect(local, crop)
+        self.assertAlmostEqual(remapped.x, 0.5, places=5)
+        self.assertAlmostEqual(remapped.y, 0.6, places=5)
+        self.assertAlmostEqual(remapped.width, 0.3, places=5)
+        self.assertAlmostEqual(remapped.height, 0.2, places=5)
 
 
 if __name__ == "__main__":

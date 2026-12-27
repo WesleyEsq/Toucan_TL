@@ -15,6 +15,55 @@ from toucantl_engine.core.types import (
 )
 
 
+def crop_frame(frame: CaptureFrame, crop: NormalizedRect) -> CaptureFrame:
+    """Slice a sub-rectangle from an in-memory frame without converting pixel format."""
+    if crop.x <= 0.0 and crop.y <= 0.0 and crop.width >= 1.0 - 1e-6 and crop.height >= 1.0 - 1e-6:
+        return frame
+
+    w, h = frame.width, frame.height
+    bpp = frame.format.bytes_per_pixel
+    if w <= 0 or h <= 0 or len(frame.data) < w * h * bpp:
+        return frame
+
+    x0 = max(0, min(w - 1, int(round(crop.x * w))))
+    y0 = max(0, min(h - 1, int(round(crop.y * h))))
+    x1 = max(x0 + 1, min(w, int(round((crop.x + crop.width) * w))))
+    y1 = max(y0 + 1, min(h, int(round((crop.y + crop.height) * h))))
+
+    out_w = x1 - x0
+    out_h = y1 - y0
+    if out_w == w and out_h == h:
+        return frame
+
+    src = memoryview(frame.data)
+    row_stride = w * bpp
+    slice_bytes = out_w * bpp
+    out = bytearray(out_w * out_h * bpp)
+    dst_off = 0
+    for py in range(y0, y1):
+        src_off = py * row_stride + x0 * bpp
+        out[dst_off : dst_off + slice_bytes] = src[src_off : src_off + slice_bytes]
+        dst_off += slice_bytes
+
+    return CaptureFrame(
+        width=out_w,
+        height=out_h,
+        format=frame.format,
+        timestamp_ms=frame.timestamp_ms,
+        data=bytes(out),
+    )
+
+
+def remap_cropped_rect(local: NormalizedRect, crop: NormalizedRect) -> NormalizedRect:
+    """Map a normalized bbox from cropped-frame space back into full-frame `[0.0, 1.0]` space."""
+    eps = 1e-6
+    x = max(0.0, min(1.0 - eps, crop.x + local.x * crop.width))
+    y = max(0.0, min(1.0 - eps, crop.y + local.y * crop.height))
+    width = max(eps, min(1.0 - x, local.width * crop.width))
+    height = max(eps, min(1.0 - y, local.height * crop.height))
+    return NormalizedRect(x=x, y=y, width=width, height=height)
+
+
 def normalize_pixel_box(
     x0: float,
     y0: float,

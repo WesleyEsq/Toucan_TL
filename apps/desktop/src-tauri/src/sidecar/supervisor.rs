@@ -24,6 +24,8 @@ pub const ENGINE_STATUS_EVENT: &str = "engine_status_changed";
 pub const SESSION_UPDATED_EVENT: &str = "session_updated";
 /// Event emitted when non-secret translation config changes or is requested.
 pub const TRANSLATION_CONFIG_EVENT: &str = "translation_config_updated";
+/// Event emitted with streaming progress while downloading `Hy-MT3-1.8B` / `llama-server`.
+pub const HYMT3_PROGRESS_EVENT: &str = "hymt3_download_progress";
 /// Event emitted when a sidecar RPC returns an error (surfaced to UI without logging secrets).
 pub const ENGINE_ERROR_EVENT: &str = "engine_error";
 
@@ -280,6 +282,9 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
         "translation_config_updated" => {
             let _ = app.emit(TRANSLATION_CONFIG_EVENT, payload);
         }
+        "hymt3_download_progress" => {
+            let _ = app.emit(HYMT3_PROGRESS_EVENT, payload);
+        }
         "capture_source_ready" => {
             let Some(raw_target) = payload.get("target") else {
                 return;
@@ -297,6 +302,7 @@ fn handle_engine_event(app: &AppHandle, event: &str, payload: Value) {
                         guard.target_rect = target_rect;
                         guard.visible = true;
                         guard.fullscreen = false;
+                        guard.selecting_region = false;
                         // Ensure live watch overlays never block input on the target window.
                         guard.click_through = true;
                         guard.placement_status = if target_rect.is_some() && can_auto_place {

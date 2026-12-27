@@ -6,7 +6,8 @@ import asyncio
 from collections.abc import Callable
 
 from toucantl_engine.core.frame_gate import FrameGate, GateAction
-from toucantl_engine.core.types import CaptureFrame, OcrBlock
+from toucantl_engine.core.geometry import crop_frame, remap_cropped_rect
+from toucantl_engine.core.types import CaptureFrame, NormalizedRect, OcrBlock
 
 
 class LatestFrameSlot:
@@ -38,7 +39,7 @@ class LatestFrameSlot:
 
 
 class WatchCoordinator:
-    """Drives one frame through FrameGate -> off-loop OCR -> overlay callbacks."""
+    """Drives one frame through optional crop -> FrameGate -> off-loop OCR -> overlay callbacks."""
 
     def __init__(
         self,
@@ -47,17 +48,22 @@ class WatchCoordinator:
         run_ocr: Callable[[CaptureFrame], list[OcrBlock]],
         on_blocks: Callable[[list[OcrBlock]], None],
         on_clear: Callable[[], None],
+        get_crop: Callable[[], NormalizedRect | None] | None = None,
     ) -> None:
         self._gate = gate
         self._run_ocr = run_ocr
         self._on_blocks = on_blocks
         self._on_clear = on_clear
+        self._get_crop = get_crop
 
     def reset(self) -> None:
         self._gate.reset()
 
     async def process_frame(self, frame: CaptureFrame) -> GateAction:
-        action = self._gate.evaluate(frame)
+        crop = self._get_crop() if self._get_crop is not None else None
+        working = crop_frame(frame, crop) if crop is not None else frame
+
+        action = self._gate.evaluate(working)
         if action == GateAction.SKIP or action == GateAction.WAIT_SETTLING:
             return action
         if action == GateAction.CLEAR_AND_WAIT:
@@ -65,7 +71,18 @@ class WatchCoordinator:
             return action
 
         # Run CPU-bound OCR outside the event loop so cancellation/stdio remain responsive.
-        blocks = await asyncio.to_thread(self._run_ocr, frame)
+        blocks = await asyncio.to_thread(self._run_ocr, working)
+        if crop is not None and blocks:
+            blocks = [
+                OcrBlock(
+                    text=b.text,
+                    bbox=remap_cropped_rect(b.bbox, crop),
+                    orientation=b.orientation,
+                    confidence=b.confidence,
+                    backdrop_hex=b.backdrop_hex,
+                )
+                for b in blocks
+            ]
         self._on_blocks(blocks)
         return action
 

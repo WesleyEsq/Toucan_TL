@@ -28,14 +28,6 @@ from toucantl_engine.providers import (
 )
 
 
-class _FakeClock:
-    def __init__(self, start_ms: int = 0) -> None:
-        self.now = start_ms
-
-    def now_ms(self) -> int:
-        return self.now
-
-
 def _block(text: str) -> OcrBlock:
     return OcrBlock(
         text=text,
@@ -107,35 +99,98 @@ class _FakeProvider:
 
 
 class TranslationSessionTest(unittest.IsolatedAsyncioTestCase):
-    async def test_stability_window_waits_without_sleep(self) -> None:
-        clock = _FakeClock(1000)
+    async def test_async_debounce_fires_after_typewriter_stops_without_extra_frames(self) -> None:
         provider = _FakeProvider()
         outputs: list[TranslatedBatch] = []
         session = TranslationSession(
             provider=provider,
-            config=_config(stability_ms=300),
+            config=_config(stability_ms=40),
             on_translated=outputs.append,
-            clock=clock,
         )
 
-        # First sighting starts stability timer.
+        # Simulate VN typewriter streaming text; timer resets on each partial update.
         self.assertFalse(await session.submit_blocks([_block("こ")]))
-        clock.now = 1150
-        # Text changed -> timer restarts.
+        await asyncio.sleep(0.015)
         self.assertFalse(await session.submit_blocks([_block("こん")]))
-        clock.now = 1350
-        # Only 200ms elapsed since change.
-        self.assertFalse(await session.submit_blocks([_block("こん")]))
-        clock.now = 1460
-        # Stable past 300ms -> dispatches!
-        self.assertTrue(await session.submit_blocks([_block("こん")]))
+        await asyncio.sleep(0.015)
+        self.assertFalse(await session.submit_blocks([_block("こんにちは")]))
+
+        # No further frames arrive (FrameGate skips static frames); debounce still fires once.
         await session.wait_idle()
 
+        self.assertEqual(len(provider.calls), 1)
         self.assertEqual(len(outputs), 1)
-        self.assertEqual(outputs[0].translated_texts, ("EN:こん",))
-        # Exact duplicate on next frame is suppressed.
-        clock.now = 2000
-        self.assertFalse(await session.submit_blocks([_block("「こん」")]))
+        self.assertEqual(outputs[0].translated_texts, ("EN:こんにちは",))
+
+        # Exact duplicate (ignoring quote/whitespace noise) is suppressed.
+        self.assertFalse(await session.submit_blocks([_block("「こんにちは」")]))
+        await session.wait_idle()
+        self.assertEqual(len(provider.calls), 1)
+
+    async def test_empty_blocks_cancels_debounce_and_clears_overlay(self) -> None:
+        provider = _FakeProvider()
+        outputs: list[TranslatedBatch] = []
+        clears = 0
+
+        def on_clear() -> None:
+            nonlocal clears
+            clears += 1
+
+        session = TranslationSession(
+            provider=provider,
+            config=_config(stability_ms=40),
+            on_translated=outputs.append,
+            on_clear=on_clear,
+        )
+
+        await session.submit_blocks([_block("「えっ…どういうこと？」")])
+        await session.wait_idle()
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(clears, 0)
+
+        # Dialogue box closes -> empty OCR cancels work and clears overlay immediately.
+        await session.submit_blocks([])
+        await session.wait_idle()
+        self.assertEqual(clears, 1)
+
+    async def test_new_dialogue_clears_stale_overlay_while_minor_flicker_does_not(self) -> None:
+        provider = _FakeProvider()
+        outputs: list[TranslatedBatch] = []
+        clears = 0
+
+        def on_clear() -> None:
+            nonlocal clears
+            clears += 1
+
+        session = TranslationSession(
+            provider=provider,
+            config=_config(stability_ms=50),
+            on_translated=outputs.append,
+            on_clear=on_clear,
+        )
+
+        await session.submit_blocks([_block("うううっ……だって、しょうがないじゃない")])
+        await session.wait_idle()
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(clears, 0)
+
+        # Transient 1-char OCR flicker followed by snapping back must NOT clear or re-translate.
+        await session.submit_blocks([_block("うううっ……だって、しょうがないじゃない！")])
+        await asyncio.sleep(0.01)
+        await session.submit_blocks([_block("うううっ……だって、しょうがないじゃない")])
+        await session.wait_idle()
+        self.assertEqual(clears, 0)
+        self.assertEqual(len(provider.calls), 1)
+
+        # Genuinely different dialogue clears stale overlay immediately before translating.
+        await session.submit_blocks([_block("立つ場所で手を繋いだら真っ赤になっていたはずだもの")])
+        self.assertEqual(clears, 1)
+        await session.wait_idle()
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(
+            outputs[1].translated_texts,
+            ("EN:立つ場所で手を繋いだら真っ赤になっていたはずだもの",),
+        )
 
     async def test_newest_line_priority_cancels_obsolete_and_drops_middle(self) -> None:
         gate = asyncio.Event()

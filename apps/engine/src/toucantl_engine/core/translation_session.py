@@ -37,7 +37,7 @@ class TranslationSessionConfig:
     model: str
     source_lang: LanguageCode
     target_lang: LanguageCode
-    stability_ms: int = 250
+    stability_ms: int = 200
     max_retries: int = 1
     prompt_version: str = PROMPT_VERSION
 
@@ -76,8 +76,32 @@ def blocks_fingerprint(blocks: Sequence[OcrBlock]) -> str:
     return "\x1f".join(normalize_text_key(b.text) for b in blocks)
 
 
+def _texts_significantly_differ(old_fp: str, new_fp: str) -> bool:
+    """Return True when `new_fp` is genuinely new text rather than minor 1-char OCR jitter."""
+    a = old_fp.replace("\x1f", "")
+    b = new_fp.replace("\x1f", "")
+    if not a or not b:
+        return True
+    if a == b:
+        return False
+
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if longer.startswith(shorter) and len(shorter) / len(longer) >= 0.75:
+        return False
+
+    if len(shorter) < 2:
+        return True
+
+    grams_a = {a[i : i + 2] for i in range(len(a) - 1)}
+    grams_b = {b[i : i + 2] for i in range(len(b) - 1)}
+    union = len(grams_a | grams_b)
+    if union == 0:
+        return True
+    return (len(grams_a & grams_b) / union) < 0.5
+
+
 class TranslationSession:
-    """Coordinates OCR blocks -> stability -> partial LRU cache -> TranslationProvider."""
+    """Coordinates OCR blocks -> async debounce -> partial LRU cache -> TranslationProvider."""
 
     def __init__(
         self,
@@ -87,6 +111,7 @@ class TranslationSession:
         on_translated: Callable[[TranslatedBatch], None],
         on_translating: Callable[[SessionId, SeqId], None] | None = None,
         on_error: Callable[[SessionId, str, str], None] | None = None,
+        on_clear: Callable[[], None] | None = None,
         cache: BoundedTextCache | None = None,
         clock: Clock | None = None,
     ) -> None:
@@ -95,6 +120,7 @@ class TranslationSession:
         self._on_translated = on_translated
         self._on_translating = on_translating
         self._on_error = on_error
+        self._on_clear = on_clear
         self._cache = cache if cache is not None else BoundedTextCache(max_entries=256)
         self._clock: Clock = clock if clock is not None else SystemClock()
 
@@ -105,7 +131,7 @@ class TranslationSession:
         self._in_flight_fp: str | None = None
 
         self._candidate_fp: str | None = None
-        self._candidate_since_ms: int = 0
+        self._debounce_task: asyncio.Task[None] | None = None
 
         self._pending: _PendingWork | None = None
         self._in_flight_task: asyncio.Task[None] | None = None
@@ -153,6 +179,7 @@ class TranslationSession:
 
     def reset_tracking(self) -> None:
         """Clear duplicate/stability state (e.g., after a scene clear)."""
+        self._cancel_debounce()
         self._candidate_fp = None
         self._last_displayed_fp = None
 
@@ -162,31 +189,77 @@ class TranslationSession:
         *,
         bypass_gates: bool = False,
     ) -> bool:
-        """Submit OCR blocks for translation; returns True if dispatched or served from cache."""
+        """Submit OCR blocks for translation; returns True if dispatched immediately or cached."""
         block_tuple = tuple(blocks)
-        if not block_tuple:
-            self.reset_tracking()
-            return False
-
-        fp = blocks_fingerprint(block_tuple)
-        if not fp.replace("\x1f", ""):
+        fp = blocks_fingerprint(block_tuple) if block_tuple else ""
+        if not block_tuple or not fp.replace("\x1f", ""):
+            had_overlay = self._last_displayed_fp is not None
+            await self.cancel_all()
+            self._last_displayed_fp = None
+            if had_overlay and self._on_clear is not None:
+                self._on_clear()
             return False
 
         if not bypass_gates:
-            if fp == self._last_displayed_fp or fp == self._in_flight_fp:
+            if fp == self._last_displayed_fp:
+                # Transient OCR flicker snapped back to the displayed text — cancel debounce.
+                self._cancel_debounce()
+                self._candidate_fp = fp
+                return False
+            if fp == self._in_flight_fp:
+                self._cancel_debounce()
+                self._candidate_fp = fp
                 return False
 
-            now_ms = self._clock.now_ms()
+            if self._last_displayed_fp is not None and _texts_significantly_differ(
+                self._last_displayed_fp, fp
+            ):
+                self._last_displayed_fp = None
+                if self._on_clear is not None:
+                    self._on_clear()
+
             if self._config.stability_ms > 0:
-                if fp != self._candidate_fp:
-                    self._candidate_fp = fp
-                    self._candidate_since_ms = now_ms
+                if (
+                    fp == self._candidate_fp
+                    and self._debounce_task is not None
+                    and not self._debounce_task.done()
+                ):
                     return False
-                if now_ms - self._candidate_since_ms < self._config.stability_ms:
-                    return False
+                self._schedule_debounce(block_tuple, fp, self._config.stability_ms)
+                return False
 
+        self._cancel_debounce()
         self._candidate_fp = fp
+        return self._dispatch_blocks(block_tuple, fp)
 
+    def _schedule_debounce(
+        self,
+        block_tuple: tuple[OcrBlock, ...],
+        fp: str,
+        delay_ms: int,
+    ) -> None:
+        self._cancel_debounce()
+        self._candidate_fp = fp
+        session_id = self._session_id
+
+        async def _fire() -> None:
+            try:
+                await asyncio.sleep(delay_ms / 1000.0)
+            except asyncio.CancelledError:
+                return
+            if session_id != self._session_id or self._candidate_fp != fp:
+                return
+            self._debounce_task = None
+            self._dispatch_blocks(block_tuple, fp)
+
+        self._debounce_task = asyncio.create_task(_fire())
+
+    def _cancel_debounce(self) -> None:
+        if self._debounce_task is not None and not self._debounce_task.done():
+            self._debounce_task.cancel()
+        self._debounce_task = None
+
+    def _dispatch_blocks(self, block_tuple: tuple[OcrBlock, ...], fp: str) -> bool:
         if self._provider is None:
             return False
 
@@ -235,9 +308,18 @@ class TranslationSession:
         return True
 
     async def wait_idle(self) -> None:
-        """Await any currently running translation work (useful in deterministic tests)."""
-        while self._worker_task is not None and not self._worker_task.done():
-            await self._worker_task
+        """Await any pending debounce timer and active translation work."""
+        while True:
+            debounce = self._debounce_task
+            if debounce is not None and not debounce.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await debounce
+                continue
+            worker = self._worker_task
+            if worker is not None and not worker.done():
+                await worker
+                continue
+            break
 
     def _allocate_seq_id(self) -> SeqId:
         self._next_seq_id += 1
@@ -249,6 +331,9 @@ class TranslationSession:
 
     async def _cancel_active(self) -> None:
         tasks: list[asyncio.Task[None]] = []
+        if self._debounce_task is not None and not self._debounce_task.done():
+            self._debounce_task.cancel()
+            tasks.append(self._debounce_task)
         if self._in_flight_task is not None and not self._in_flight_task.done():
             self._in_flight_task.cancel()
             tasks.append(self._in_flight_task)
@@ -257,6 +342,7 @@ class TranslationSession:
             tasks.append(self._worker_task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        self._debounce_task = None
         self._in_flight_task = None
         self._worker_task = None
 

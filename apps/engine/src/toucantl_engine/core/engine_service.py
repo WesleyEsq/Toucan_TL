@@ -23,6 +23,7 @@ from toucantl_engine.core.types import (
     ErrorState,
     IdleState,
     LanguageCode,
+    NormalizedRect,
     OcrBlock,
     PausedState,
     SecretString,
@@ -36,8 +37,17 @@ from toucantl_engine.core.types import (
 )
 from toucantl_engine.core.watch_loop import LatestFrameSlot, WatchCoordinator
 from toucantl_engine.providers import TranslationProvider
+from toucantl_engine.providers.llama_sidecar import LlamaServerConfig, LlamaServerSidecar
 from toucantl_engine.providers.openai_compat import OpenAiCompatProvider, is_loopback_url
 from toucantl_engine.storage import SecretStore
+from toucantl_engine.storage.downloader import (
+    HYMT3_FILENAME,
+    default_hymt3_dir,
+    default_llama_runtime_dir,
+    download_hymt3_pack,
+    find_llama_server_binary,
+    is_local_hymt3_installed,
+)
 from toucantl_engine.storage.secrets import (
     API_KEY_ACCOUNT,
     DEFAULT_KEYRING_SERVICE,
@@ -98,11 +108,17 @@ class EngineService:
         self._settings_path = settings_path
         self._settings: TranslationSettings = load_translation_settings(settings_path)
         self._provider: TranslationProvider | None = None
+        self._llama_sidecar: LlamaServerSidecar | None = None
+        self._llama_backend_running: str | None = None
         self._translation_session: TranslationSession | None = None
+        self._download_cancel: asyncio.Event | None = None
+        self._download_task: asyncio.Task[None] | None = None
 
         self._watch_stop: asyncio.Event | None = None
         self._watch_tasks: list[asyncio.Task[None]] = []
         self._active_stream: Any = None
+        self._active_coordinator: WatchCoordinator | None = None
+        self._crop_rect: NormalizedRect | None = None
         self._ocr_engine: Any = None
         self._last_ocr_size: list[int] = [0, 0]
 
@@ -119,6 +135,8 @@ class EngineService:
     def translation_config_payload(self) -> dict[str, Any]:
         payload = self._settings.to_dict()
         payload["has_api_key"] = self._has_api_key()
+        payload["hymt3_installed"] = is_local_hymt3_installed(self._settings.llama_backend)
+        payload["downloading"] = self._download_task is not None and not self._download_task.done()
         return payload
 
     def _has_api_key(self) -> bool:
@@ -141,22 +159,67 @@ class EngineService:
     def _session_config(
         self, settings: TranslationSettings, *, source_lang: LanguageCode | None = None
     ) -> TranslationSessionConfig:
-        # Local loopback servers fail fast (0 retries); remote APIs get 1 bounded retry.
-        max_retries = 0 if is_loopback_url(settings.base_url) else 1
+        # Local loopback servers (including built-in llama-server) fail fast with 0 retries.
+        is_local = settings.mode == "builtin_hymt3" or is_loopback_url(settings.base_url)
+        model_label = "Hy-MT3-1.8B" if settings.mode == "builtin_hymt3" else settings.model
         return TranslationSessionConfig(
             provider_id=settings.mode,
-            model=settings.model,
-            source_lang=source_lang
-            if source_lang is not None
-            else LanguageCode(settings.source_lang),
+            model=model_label,
+            source_lang=(
+                source_lang if source_lang is not None else LanguageCode(settings.source_lang)
+            ),
             target_lang=LanguageCode(settings.target_lang),
             stability_ms=settings.stability_ms,
-            max_retries=max_retries,
+            max_retries=0 if is_local else 1,
         )
 
-    def _build_provider(self, settings: TranslationSettings) -> TranslationProvider | None:
+    async def _build_provider(self, settings: TranslationSettings) -> TranslationProvider | None:
         if settings.mode == "ocr_only":
+            await self._stop_llama_sidecar()
             return None
+
+        if settings.mode == "builtin_hymt3":
+            if not is_local_hymt3_installed(settings.llama_backend):
+                # Allow saving mode selection before downloading; watch will prompt/error cleanly.
+                return None
+            if (
+                self._llama_sidecar is None
+                or not self._llama_sidecar.is_running
+                or self._llama_backend_running != settings.llama_backend
+            ):
+                await self._stop_llama_sidecar()
+                binary = find_llama_server_binary(default_llama_runtime_dir(settings.llama_backend))
+                model_path = default_hymt3_dir() / HYMT3_FILENAME
+                if binary is None or not model_path.is_file():
+                    raise ProviderError(
+                        "Built-in Hy-MT3-1.8B pack is not downloaded yet.",
+                        code="model_missing",
+                    )
+                sidecar = LlamaServerSidecar(
+                    LlamaServerConfig(
+                        binary_path=binary,
+                        model_path=model_path,
+                        backend=settings.llama_backend,
+                        parallel=2,
+                    )
+                )
+                base_url, token = await sidecar.start()
+                self._llama_sidecar = sidecar
+                self._llama_backend_running = settings.llama_backend
+            else:
+                base_url = self._llama_sidecar.base_url
+                token = self._llama_sidecar.api_key
+            return OpenAiCompatProvider(
+                provider_id="builtin_hymt3",
+                base_url=base_url,
+                model="Hy-MT3-1.8B",
+                api_key=token,
+                timeout_s=30.0,
+                prompt_style="single_line",
+                max_concurrency=2,
+            )
+
+        await self._stop_llama_sidecar()
         api_key: SecretString | None = None
         if settings.mode == "cloud_byok":
             api_key = self._secret_store.get_secret(DEFAULT_KEYRING_SERVICE, API_KEY_ACCOUNT)
@@ -171,6 +234,13 @@ class EngineService:
             model=settings.model,
             api_key=api_key,
         )
+
+    async def _stop_llama_sidecar(self) -> None:
+        sidecar = self._llama_sidecar
+        self._llama_sidecar = None
+        self._llama_backend_running = None
+        if sidecar is not None:
+            await sidecar.stop()
 
     async def _close_provider(self) -> None:
         if isinstance(self._provider, OpenAiCompatProvider):
@@ -206,6 +276,9 @@ class EngineService:
             payload["frame_height"] = self._last_ocr_size[1]
         self._emit_event("overlay_blocks_ready", payload)
 
+    def _emit_clear_overlay(self) -> None:
+        self._emit_overlay_blocks([])
+
     def _ensure_translation_session(self) -> TranslationSession:
         if self._translation_session is None:
 
@@ -235,13 +308,18 @@ class EngineService:
                 on_translated=on_translated,
                 on_translating=on_translating,
                 on_error=on_error,
+                on_clear=self._emit_clear_overlay,
             )
         return self._translation_session
 
     async def set_translation_config(self, params: dict[str, Any]) -> dict[str, Any]:
         raw_mode = str(params.get("mode", self._settings.mode))
-        if raw_mode not in {"ocr_only", "local_openai", "cloud_byok"}:
+        if raw_mode not in {"builtin_hymt3", "ocr_only", "local_openai", "cloud_byok"}:
             raise ProviderError(f"unsupported translation mode: {raw_mode}", code="invalid_mode")
+
+        raw_backend = str(params.get("llama_backend", self._settings.llama_backend))
+        if raw_backend not in {"cpu", "vulkan"}:
+            raw_backend = "cpu"
 
         default_url = DEFAULT_CLOUD_BASE_URL if raw_mode == "cloud_byok" else DEFAULT_LOCAL_BASE_URL
         base_url = str(params.get("base_url", self._settings.base_url)).strip() or default_url
@@ -270,8 +348,9 @@ class EngineService:
             source_lang=source_lang,
             target_lang=target_lang,
             stability_ms=stability_ms,
+            llama_backend=raw_backend,  # type: ignore[arg-type]
         )
-        next_provider = self._build_provider(next_settings)
+        next_provider = await self._build_provider(next_settings)
         await self._close_provider()
         self._settings = next_settings
         self._provider = next_provider
@@ -286,6 +365,79 @@ class EngineService:
         payload = self.translation_config_payload()
         self._emit_event("translation_config_updated", payload)
         return payload
+
+    async def download_hymt3(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self._download_task is not None and not self._download_task.done():
+            return {"started": False, "already_running": True}
+
+        raw_backend = str(params.get("llama_backend", self._settings.llama_backend))
+        backend = "vulkan" if raw_backend == "vulkan" else "cpu"
+        cancel = asyncio.Event()
+        self._download_cancel = cancel
+        last_emit = [0.0]
+
+        def on_progress(stage: str, done: int, total: int) -> None:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            # Throttle IPC updates (~10/sec) while always emitting completion.
+            if total and done < total and (now - last_emit[0]) < 0.1:
+                return
+            last_emit[0] = now
+            self._emit_event(
+                "hymt3_download_progress",
+                {
+                    "stage": stage,
+                    "backend": backend,
+                    "done_bytes": done,
+                    "total_bytes": total,
+                    "done": False,
+                    "error": None,
+                },
+            )
+
+        async def _runner() -> None:
+            try:
+                await download_hymt3_pack(
+                    backend=backend,  # type: ignore[arg-type]
+                    on_progress=on_progress,
+                    cancel_event=cancel,
+                )
+                self._emit_event(
+                    "hymt3_download_progress",
+                    {
+                        "stage": "complete",
+                        "backend": backend,
+                        "done_bytes": 0,
+                        "total_bytes": 0,
+                        "done": True,
+                        "error": None,
+                    },
+                )
+            except EngineError as exc:
+                self._emit_event(
+                    "hymt3_download_progress",
+                    {
+                        "stage": "error",
+                        "backend": backend,
+                        "done_bytes": 0,
+                        "total_bytes": 0,
+                        "done": True,
+                        "error": str(exc),
+                    },
+                )
+            finally:
+                self._download_cancel = None
+                self._emit_event("translation_config_updated", self.translation_config_payload())
+
+        self._download_task = asyncio.create_task(_runner())
+        self._emit_event("translation_config_updated", self.translation_config_payload())
+        return {"started": True, "backend": backend}
+
+    async def cancel_hymt3_download(self) -> dict[str, Any]:
+        if self._download_cancel is not None:
+            self._download_cancel.set()
+            return {"cancelling": True}
+        return {"cancelling": False}
 
     async def clear_translation_key(self) -> dict[str, Any]:
         self._secret_store.delete_secret(DEFAULT_KEYRING_SERVICE, API_KEY_ACCOUNT)
@@ -309,6 +461,41 @@ class EngineService:
         self._emit_event("translation_config_updated", payload)
         return payload
 
+    async def set_crop_region(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Update or clear the active normalized capture crop region `[0.0, 1.0]`."""
+        raw_rect = params.get("rect")
+        if raw_rect is None:
+            self._crop_rect = None
+        elif isinstance(raw_rect, dict):
+            try:
+                self._crop_rect = NormalizedRect(
+                    x=float(raw_rect["x"]),
+                    y=float(raw_rect["y"]),
+                    width=float(raw_rect["width"]),
+                    height=float(raw_rect["height"]),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise EngineError(f"invalid crop region: {exc}", code="invalid_crop_rect") from exc
+        else:
+            raise EngineError("crop region must be an object or null", code="invalid_crop_rect")
+
+        # Immediately invalidate stale boxes and force the next frame to OCR the new region.
+        if self._active_coordinator is not None:
+            self._active_coordinator.reset()
+        if self._translation_session is not None:
+            await self._translation_session.cancel_all()
+            self._translation_session.reset_tracking()
+        if self._watch_stop is not None and not self._watch_stop.is_set():
+            self._emit_event(
+                "overlay_blocks_ready",
+                {
+                    "session_id": int(self._session_id),
+                    "data_boundary": self._settings.data_boundary,
+                    "blocks": [],
+                },
+            )
+        return {"crop_rect": self._crop_rect.to_dict() if self._crop_rect is not None else None}
+
     async def start_watch(self, params: dict[str, Any]) -> dict[str, Any]:
         await self.stop_watch(reason="restarting")
 
@@ -318,7 +505,12 @@ class EngineService:
         self._session_id = SessionId(int(self._session_id) + 1)
 
         if self._settings.mode != "ocr_only" and self._provider is None:
-            self._provider = self._build_provider(self._settings)
+            self._provider = await self._build_provider(self._settings)
+        if self._settings.mode == "builtin_hymt3" and self._provider is None:
+            raise ProviderError(
+                "Built-in Hy-MT3-1.8B is not downloaded yet. Open Translate to download it.",
+                code="model_missing",
+            )
 
         session = self._ensure_translation_session()
         await session.reconfigure(
@@ -344,39 +536,35 @@ class EngineService:
         self._set_state(WaitingPermissionState())
         loop = asyncio.get_running_loop()
 
-        def run_ocr_with_size(frame: CaptureFrame) -> list[OcrBlock]:
-            self._last_ocr_size[0] = frame.width
-            self._last_ocr_size[1] = frame.height
+        def run_ocr(frame: CaptureFrame) -> list[OcrBlock]:
             return engine.recognize_frame(frame)
 
         def emit_blocks(blocks: list[OcrBlock]) -> None:
             if self._settings.mode == "ocr_only" or self._provider is None:
                 self._emit_overlay_blocks(blocks)
                 return
-            loop.create_task(session.submit_blocks(blocks, bypass_gates=True))
+            loop.create_task(session.submit_blocks(blocks))
 
         def emit_clear() -> None:
             session.reset_tracking()
-            self._emit_event(
-                "overlay_blocks_ready",
-                {
-                    "session_id": int(self._session_id),
-                    "data_boundary": self._settings.data_boundary,
-                    "blocks": [],
-                },
-            )
+            loop.create_task(session.cancel_all())
+            self._emit_clear_overlay()
 
         coordinator = WatchCoordinator(
             gate=FrameGate(FrameGateConfig()),
-            run_ocr=run_ocr_with_size,
+            run_ocr=run_ocr,
             on_blocks=emit_blocks,
             on_clear=emit_clear,
+            get_crop=lambda: self._crop_rect,
         )
+        self._active_coordinator = coordinator
 
         saw_first_frame = False
 
         def on_frame(frame: CaptureFrame) -> None:
             nonlocal saw_first_frame
+            self._last_ocr_size[0] = frame.width
+            self._last_ocr_size[1] = frame.height
             if not saw_first_frame:
                 saw_first_frame = True
                 self._set_state(WatchingState())
@@ -430,6 +618,7 @@ class EngineService:
             await asyncio.gather(*self._watch_tasks, return_exceptions=True)
             self._watch_tasks = []
         self._watch_stop = None
+        self._active_coordinator = None
         if was_active:
             self._emit_event(
                 "overlay_blocks_ready",
@@ -444,6 +633,11 @@ class EngineService:
         return {"stopped": True, "reason": reason}
 
     async def shutdown(self) -> dict[str, Any]:
+        if self._download_cancel is not None:
+            self._download_cancel.set()
+        if self._download_task is not None and not self._download_task.done():
+            await asyncio.gather(self._download_task, return_exceptions=True)
         await self.stop_watch(reason="shutdown")
         await self._close_provider()
+        await self._stop_llama_sidecar()
         return {"shutting_down": True}

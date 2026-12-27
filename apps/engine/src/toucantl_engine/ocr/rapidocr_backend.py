@@ -76,14 +76,14 @@ def _resolve_rec_params(lang_code: str, enums: tuple[Any, Any]) -> dict[str, Any
 
 
 def _configure_rapidocr_logging() -> None:
-    """Route RapidOCR logs strictly to stderr at WARNING+ so stdout NDJSON stays clean."""
+    """Route RapidOCR logs strictly to stderr at ERROR+ so empty frames don't spam logs."""
     logger = logging.getLogger("RapidOCR")
-    logger.setLevel(logging.WARNING)
+    logger.setLevel(logging.ERROR)
     logger.propagate = False
     for handler in logger.handlers:
         if isinstance(handler, logging.StreamHandler):
             handler.setStream(sys.stderr)
-            handler.setLevel(logging.WARNING)
+            handler.setLevel(logging.ERROR)
 
 
 class RapidOcrEngine:

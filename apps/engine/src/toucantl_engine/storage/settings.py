@@ -12,8 +12,9 @@ from typing import Any, Literal
 
 from toucantl_engine.core.errors import StorageError
 
-TranslationMode = Literal["ocr_only", "local_openai", "cloud_byok"]
+TranslationMode = Literal["builtin_hymt3", "ocr_only", "local_openai", "cloud_byok"]
 DataBoundary = Literal["ocr_only", "local_only", "cloud_text"]
+LlamaBackend = Literal["cpu", "vulkan"]
 
 DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_CLOUD_BASE_URL = "https://api.openai.com/v1"
@@ -25,18 +26,19 @@ DEFAULT_CLOUD_MODEL = "gpt-4o-mini"
 class TranslationSettings:
     """Non-secret translation configuration stored in `settings.json`."""
 
-    mode: TranslationMode = "ocr_only"
+    mode: TranslationMode = "builtin_hymt3"
     base_url: str = DEFAULT_LOCAL_BASE_URL
     model: str = DEFAULT_LOCAL_MODEL
     source_lang: str = "ja"
     target_lang: str = "en"
-    stability_ms: int = 250
+    stability_ms: int = 200
+    llama_backend: LlamaBackend = "cpu"
 
     @property
     def data_boundary(self) -> DataBoundary:
         if self.mode == "ocr_only":
             return "ocr_only"
-        if self.mode == "local_openai":
+        if self.mode in {"builtin_hymt3", "local_openai"}:
             return "local_only"
         return "cloud_text"
 
@@ -75,13 +77,17 @@ def load_translation_settings(path: Path | None = None) -> TranslationSettings:
     if not isinstance(raw, dict):
         return TranslationSettings()
 
-    mode = raw.get("mode", "ocr_only")
-    if mode not in {"ocr_only", "local_openai", "cloud_byok"}:
-        mode = "ocr_only"
+    mode = raw.get("mode", "builtin_hymt3")
+    if mode not in {"builtin_hymt3", "ocr_only", "local_openai", "cloud_byok"}:
+        mode = "builtin_hymt3"
 
-    stability = raw.get("stability_ms", 250)
+    llama_backend = raw.get("llama_backend", "cpu")
+    if llama_backend not in {"cpu", "vulkan"}:
+        llama_backend = "cpu"
+
+    stability = raw.get("stability_ms", 200)
     if not isinstance(stability, int) or isinstance(stability, bool):
-        stability = 250
+        stability = 200
     stability = max(0, min(2000, stability))
 
     base_url = str(raw.get("base_url", DEFAULT_LOCAL_BASE_URL)).strip() or DEFAULT_LOCAL_BASE_URL
@@ -96,6 +102,7 @@ def load_translation_settings(path: Path | None = None) -> TranslationSettings:
         source_lang=source_lang,
         target_lang=target_lang,
         stability_ms=stability,
+        llama_backend=llama_backend,
     )
 
 

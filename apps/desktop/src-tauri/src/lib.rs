@@ -11,11 +11,13 @@ pub mod sidecar;
 use std::sync::{Arc, Mutex};
 
 use commands::{
-    clear_translation_key, fit_overlay_to_source, get_app_status, get_overlay_state,
+    begin_region_select, cancel_hymt3_download, cancel_region_select, clear_translation_key,
+    download_hymt3, fit_overlay_to_source, get_app_status, get_overlay_state,
     get_translation_config, minimize_main_window, publish_overlay_state, resnap_overlay,
-    set_overlay_always_on_top, set_overlay_click_through, set_overlay_fullscreen,
-    set_overlay_visible, set_translation_config, snap_overlay_to_picked_window, start_stream_watch,
-    stop_stream_watch, AppState, OverlayStatePayload,
+    set_capture_region, set_overlay_always_on_top, set_overlay_click_through,
+    set_overlay_fullscreen, set_overlay_visible, set_translation_config,
+    snap_overlay_to_picked_window, start_stream_watch, stop_stream_watch, AppState,
+    OverlayStatePayload,
 };
 use platform::create_platform_bundle;
 use sidecar::supervisor::EngineSupervisor;
@@ -45,12 +47,17 @@ pub fn run() {
             fit_overlay_to_source,
             snap_overlay_to_picked_window,
             resnap_overlay,
+            begin_region_select,
+            cancel_region_select,
+            set_capture_region,
             minimize_main_window,
             start_stream_watch,
             stop_stream_watch,
             get_translation_config,
             set_translation_config,
-            clear_translation_key
+            clear_translation_key,
+            download_hymt3,
+            cancel_hymt3_download
         ])
         .build(tauri::generate_context!())
         .expect("failed to build ToucanTL Tauri application");

@@ -9,6 +9,7 @@ import type {
   EngineErrorEvent,
   EngineStatus,
   LogicalRect,
+  NormalizedRect,
   OverlayStatePayload,
   SessionState,
   TranslationConfig,
@@ -96,6 +97,8 @@ function MainControlWindow() {
   const [clickThrough, setClickThrough] = useState(true);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
+  const [selectingRegion, setSelectingRegion] = useState(false);
+  const [cropRect, setCropRect] = useState<NormalizedRect | null>(null);
   const [frameSize, setFrameSize] = useState<string | null>(null);
   const [target, setTarget] = useState<CaptureTarget | null>(null);
   const [targetRect, setTargetRect] = useState<LogicalRect | null>(null);
@@ -124,6 +127,8 @@ function MainControlWindow() {
         setClickThrough(initial.click_through);
         setAlwaysOnTop(initial.always_on_top);
         setFullscreen(initial.fullscreen);
+        setSelectingRegion(initial.selecting_region);
+        setCropRect(initial.crop_rect);
         setTarget(initial.target);
         setTargetRect(initial.target_rect);
         setPlacementStatus(initial.placement_status);
@@ -142,6 +147,8 @@ function MainControlWindow() {
       setClickThrough(event.payload.click_through);
       setAlwaysOnTop(event.payload.always_on_top);
       setFullscreen(event.payload.fullscreen);
+      setSelectingRegion(event.payload.selecting_region);
+      setCropRect(event.payload.crop_rect);
       setTarget(event.payload.target);
       setTargetRect(event.payload.target_rect);
       setPlacementStatus(event.payload.placement_status);
@@ -222,9 +229,11 @@ function MainControlWindow() {
   const modeSummary =
     translationConfig?.data_boundary === "cloud_text"
       ? "Cloud Text"
-      : translationConfig?.data_boundary === "local_only"
-        ? "Local LLM"
-        : "OCR Only";
+      : translationConfig?.mode === "builtin_hymt3"
+        ? "Hy-MT3 Local"
+        : translationConfig?.data_boundary === "local_only"
+          ? "Local LLM"
+          : "OCR Only";
 
   return (
     <main className="compact-shell">
@@ -297,7 +306,7 @@ function MainControlWindow() {
             </select>
           </div>
 
-          <div className="quick-row">
+          <div className="quick-row three-col">
             <button
               type="button"
               className={clickThrough ? "btn" : "btn btn-active"}
@@ -321,7 +330,20 @@ function MainControlWindow() {
                   : "Align the overlay with the target source"
               }
             >
-              {picking ? "Click window…" : "Snap"}
+              {picking ? "Picking…" : "Snap"}
+            </button>
+
+            <button
+              type="button"
+              className={selectingRegion || cropRect ? "btn btn-active" : "btn"}
+              onClick={() =>
+                runAction(() =>
+                  invoke(selectingRegion ? "cancel_region_select" : "begin_region_select"),
+                )
+              }
+              title="Drag a box on the overlay to restrict OCR and translation to that area"
+            >
+              {selectingRegion ? "Cancel" : "Region"}
             </button>
           </div>
 
@@ -331,6 +353,21 @@ function MainControlWindow() {
               {formatTargetSummary(target, targetRect, placementStatus, frameSize)}
             </span>
           </div>
+
+          {cropRect && (
+            <div className="region-status-row">
+              <span className="target-label">
+                Region {Math.round(cropRect.width * 100)}×{Math.round(cropRect.height * 100)}%
+              </span>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => runAction(() => invoke("set_capture_region", { rect: null }))}
+              >
+                Full Source
+              </button>
+            </div>
+          )}
         </section>
       )}
 

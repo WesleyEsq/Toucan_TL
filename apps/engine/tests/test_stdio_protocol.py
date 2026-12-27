@@ -108,6 +108,45 @@ class StdioProtocolTest(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_set_crop_region_validates_sets_and_clears(self) -> None:
+        async def _run() -> None:
+            dispatcher = StdioDispatcher()
+
+            updated = await dispatcher.handle_line_async(
+                json.dumps(
+                    {
+                        "id": 20,
+                        "method": "set_crop_region",
+                        "params": {"rect": {"x": 0.1, "y": 0.6, "width": 0.8, "height": 0.3}},
+                    }
+                )
+            )
+            self.assertTrue(updated["ok"])
+            self.assertEqual(
+                updated["result"]["crop_rect"],
+                {"x": 0.1, "y": 0.6, "width": 0.8, "height": 0.3},
+            )
+
+            invalid = await dispatcher.handle_line_async(
+                json.dumps(
+                    {
+                        "id": 21,
+                        "method": "set_crop_region",
+                        "params": {"rect": {"x": 0.8, "y": 0.8, "width": 0.5, "height": 0.5}},
+                    }
+                )
+            )
+            self.assertFalse(invalid["ok"])
+            self.assertEqual(invalid["error"]["code"], "invalid_normalized_rect")
+
+            cleared = await dispatcher.handle_line_async(
+                json.dumps({"id": 22, "method": "set_crop_region", "params": {"rect": None}})
+            )
+            self.assertTrue(cleared["ok"])
+            self.assertIsNone(cleared["result"]["crop_rect"])
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ from toucantl_engine.core.frame_gate import (
     GateAction,
     compute_thumbnail,
     thumbnail_diff,
+    tiled_change_fraction,
 )
 from toucantl_engine.core.types import CaptureFrame, PixelFormat
 
@@ -49,7 +50,7 @@ class FrameGateTest(unittest.TestCase):
         self.assertAlmostEqual(thumbnail_diff(a, b), 0.0, places=4)
         self.assertAlmostEqual(thumbnail_diff(a, rgb), 0.0, places=4)
         self.assertGreater(thumbnail_diff(a, c), 0.25)
-        self.assertEqual(FrameGateConfig().settle_frames, 3)
+        self.assertEqual(FrameGateConfig().settle_frames, 2)
 
     def test_first_frame_processes_then_static_frames_skip(self) -> None:
         gate = FrameGate(
@@ -100,6 +101,42 @@ class FrameGateTest(unittest.TestCase):
 
         gate.reset()
         self.assertEqual(gate.evaluate(frame), GateAction.PROCESS_OCR)
+
+    def test_localized_text_change_wakes_gate_even_when_global_average_is_tiny(self) -> None:
+        w, h = 128, 64
+        base = bytearray(bytes((140, 80, 140)) * (w * h))
+        with_chars = bytearray(base)
+        # Paint a small 16x6 white glyph patch (~1.1% of frame area, global mean diff < 0.008).
+        for y in range(20, 26):
+            for x in range(16, 32):
+                idx = (y * w + x) * 3
+                with_chars[idx : idx + 3] = b"\xff\xff\xff"
+
+        frame_a = CaptureFrame(
+            width=w, height=h, format=PixelFormat.RGB8, timestamp_ms=0, data=bytes(base)
+        )
+        frame_b = CaptureFrame(
+            width=w, height=h, format=PixelFormat.RGB8, timestamp_ms=100, data=bytes(with_chars)
+        )
+
+        thumb_a = compute_thumbnail(frame_a)
+        thumb_b = compute_thumbnail(frame_b)
+        self.assertLess(thumbnail_diff(thumb_a, thumb_b), 0.01)
+        self.assertGreaterEqual(tiled_change_fraction(thumb_a, thumb_b, 64, 32), 0.06)
+
+        gate = FrameGate(FrameGateConfig(settle_frames=2))
+        self.assertEqual(gate.evaluate(frame_a), GateAction.PROCESS_OCR)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.WAIT_SETTLING)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.PROCESS_OCR)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.SKIP)
+
+    def test_continuous_background_motion_hits_cap_and_never_starves_ocr(self) -> None:
+        gate = FrameGate(FrameGateConfig(settle_frames=2, max_motion_wait_frames=3))
+        self.assertEqual(gate.evaluate(_solid_frame(40, 40, 40)), GateAction.PROCESS_OCR)
+        # Subtle continuous motion every frame (e.g., petals behind a translucent VN box).
+        self.assertEqual(gate.evaluate(_solid_frame(60, 60, 60)), GateAction.WAIT_SETTLING)
+        self.assertEqual(gate.evaluate(_solid_frame(80, 80, 80)), GateAction.WAIT_SETTLING)
+        self.assertEqual(gate.evaluate(_solid_frame(100, 100, 100)), GateAction.PROCESS_OCR)
 
 
 if __name__ == "__main__":

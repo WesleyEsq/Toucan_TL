@@ -75,6 +75,16 @@ class StdioDispatcher:
                 )
             elif method == "clear_translation_key":
                 result = await self._service.clear_translation_key()
+            elif method == "download_hymt3":
+                result = await self._service.download_hymt3(
+                    params if isinstance(params, dict) else {}
+                )
+            elif method == "cancel_hymt3_download":
+                result = await self._service.cancel_hymt3_download()
+            elif method == "set_crop_region":
+                result = await self._service.set_crop_region(
+                    params if isinstance(params, dict) else {}
+                )
             elif method == "shutdown":
                 result = await self._service.shutdown()
                 self._should_exit = True

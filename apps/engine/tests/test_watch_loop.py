@@ -125,6 +125,45 @@ class WatchLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen_ts, [1, 4])
         self.assertEqual(slot.dropped_count, 2)
 
+    async def test_watch_coordinator_crops_before_ocr_and_remaps_bboxes(self) -> None:
+        seen_sizes: list[tuple[int, int]] = []
+        blocks_emitted: list[list[OcrBlock]] = []
+
+        def fake_ocr(frame: CaptureFrame) -> list[OcrBlock]:
+            seen_sizes.append((frame.width, frame.height))
+            return [
+                OcrBlock(
+                    text="cropped",
+                    bbox=NormalizedRect(0.25, 0.5, 0.5, 0.25),
+                    orientation=TextOrientation.HORIZONTAL,
+                    confidence=0.95,
+                    backdrop_hex="#111111",
+                )
+            ]
+
+        crop = NormalizedRect(0.25, 0.5, 0.5, 0.5)
+        gate = FrameGate(
+            FrameGateConfig(change_threshold=0.02, scene_clear_threshold=0.99, settle_frames=1)
+        )
+        coord = WatchCoordinator(
+            gate=gate,
+            run_ocr=fake_ocr,
+            on_blocks=lambda blocks: blocks_emitted.append(blocks),
+            on_clear=lambda: None,
+            get_crop=lambda: crop,
+        )
+
+        # 16x16 full frame cropped to (0.25, 0.5, 0.5, 0.5) -> 8x8 frame.
+        await coord.process_frame(_frame(120, 1))
+
+        self.assertEqual(seen_sizes, [(8, 8)])
+        self.assertEqual(len(blocks_emitted), 1)
+        remapped = blocks_emitted[0][0].bbox
+        self.assertAlmostEqual(remapped.x, 0.375)
+        self.assertAlmostEqual(remapped.y, 0.75)
+        self.assertAlmostEqual(remapped.width, 0.25)
+        self.assertAlmostEqual(remapped.height, 0.125)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,8 @@ export interface OverlayStatePayload {
   click_through: boolean;
   always_on_top: boolean;
   fullscreen: boolean;
+  selecting_region: boolean;
+  crop_rect: NormalizedRect | null;
   frame_width: number | null;
   frame_height: number | null;
   target: CaptureTarget | null;
@@ -90,8 +92,9 @@ export interface OverlayStatePayload {
   style: OverlayStyle;
 }
 
-export type TranslationMode = "ocr_only" | "local_openai" | "cloud_byok";
+export type TranslationMode = "builtin_hymt3" | "ocr_only" | "local_openai" | "cloud_byok";
 export type DataBoundary = "ocr_only" | "local_only" | "cloud_text";
+export type LlamaBackend = "cpu" | "vulkan";
 
 export interface TranslationConfig {
   mode: TranslationMode;
@@ -100,8 +103,20 @@ export interface TranslationConfig {
   source_lang: string;
   target_lang: string;
   stability_ms: number;
+  llama_backend: LlamaBackend;
   data_boundary: DataBoundary;
   has_api_key: boolean;
+  hymt3_installed: boolean;
+  downloading: boolean;
+}
+
+export interface Hymt3DownloadProgress {
+  stage: "runtime" | "model" | "complete" | "error";
+  backend: LlamaBackend;
+  done_bytes: number;
+  total_bytes: number;
+  done: boolean;
+  error: string | null;
 }
 
 export interface EngineErrorEvent {

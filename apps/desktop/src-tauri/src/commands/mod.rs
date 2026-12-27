@@ -59,6 +59,8 @@ pub struct OverlayStatePayload {
     pub click_through: bool,
     pub always_on_top: bool,
     pub fullscreen: bool,
+    pub selecting_region: bool,
+    pub crop_rect: Option<NormalizedRect>,
     pub frame_width: Option<u32>,
     pub frame_height: Option<u32>,
     pub target: Option<CaptureTarget>,
@@ -77,6 +79,8 @@ impl Default for OverlayStatePayload {
             click_through: true,
             always_on_top: true,
             fullscreen: false,
+            selecting_region: false,
+            crop_rect: None,
             frame_width: None,
             frame_height: None,
             target: None,
@@ -432,6 +436,27 @@ pub fn clear_translation_key(app: AppHandle, state: State<'_, AppState>) -> Resu
         .send_command(&app, "clear_translation_key", None)
 }
 
+/// Starts downloading the offline `Hy-MT3-1.8B` GGUF and `llama-server` binary.
+#[tauri::command]
+pub fn download_hymt3(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    llama_backend: String,
+) -> Result<u64, String> {
+    let params = serde_json::json!({ "llama_backend": llama_backend });
+    state
+        .supervisor
+        .send_command(&app, "download_hymt3", Some(params))
+}
+
+/// Cancels an in-progress `Hy-MT3-1.8B` download.
+#[tauri::command]
+pub fn cancel_hymt3_download(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .supervisor
+        .send_command(&app, "cancel_hymt3_download", None)
+}
+
 /// Returns the latest overlay payload so a freshly opened overlay window stays in sync.
 #[tauri::command]
 pub fn get_overlay_state(state: State<'_, AppState>) -> Result<OverlayStatePayload, String> {
@@ -494,6 +519,7 @@ pub fn set_overlay_visible(
         }
     } else {
         window.hide().map_err(|err| err.to_string())?;
+        apply_click_through(&app, true);
     }
 
     let snapshot = {
@@ -502,6 +528,10 @@ pub fn set_overlay_visible(
             .lock()
             .map_err(|_| "overlay state lock poisoned".to_string())?;
         guard.visible = visible;
+        if !visible {
+            guard.selecting_region = false;
+            guard.click_through = true;
+        }
         guard.clone()
     };
 
@@ -572,4 +602,155 @@ pub fn set_overlay_always_on_top(
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+fn validate_and_clamp_crop(rect: NormalizedRect) -> Result<NormalizedRect, String> {
+    if !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+    {
+        return Err("capture region coordinates must be finite".to_string());
+    }
+    if rect.width < 0.02 || rect.height < 0.02 {
+        return Err("capture region is too small; drag a larger box".to_string());
+    }
+    if rect.x < -0.001
+        || rect.y < -0.001
+        || rect.x + rect.width > 1.001
+        || rect.y + rect.height > 1.001
+    {
+        return Err("capture region must stay within [0.0, 1.0]".to_string());
+    }
+    let x = rect.x.clamp(0.0, 0.98);
+    let y = rect.y.clamp(0.0, 0.98);
+    let width = rect.width.clamp(0.02, 1.0 - x);
+    let height = rect.height.clamp(0.02, 1.0 - y);
+    Ok(NormalizedRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Enters interactive drag-to-select capture region mode inside the aligned `overlay` window.
+#[tauri::command]
+pub fn begin_region_select(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let window = app
+        .get_webview_window(OVERLAY_WINDOW_LABEL)
+        .ok_or_else(|| "overlay window not found".to_string())?;
+
+    let (target_rect, keep_above, snapshot) = {
+        let mut guard = state
+            .overlay_state
+            .lock()
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        guard.selecting_region = true;
+        guard.visible = true;
+        guard.click_through = false;
+        (guard.target_rect, guard.always_on_top, guard.clone())
+    };
+
+    window.show().map_err(|err| err.to_string())?;
+    apply_click_through(&app, false);
+    if let Some(rect) = target_rect {
+        if state.platform.capabilities.overlay_auto_placement {
+            schedule_place_overlay(app.clone(), Arc::clone(&state.platform), rect, keep_above);
+        }
+    }
+    let _ = window.set_focus();
+
+    app.emit(OVERLAY_STATE_EVENT, snapshot)
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Exits interactive capture region selection and restores click-through lock.
+#[tauri::command]
+pub fn cancel_region_select(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let snapshot = {
+        let mut guard = state
+            .overlay_state
+            .lock()
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        guard.selecting_region = false;
+        guard.click_through = true;
+        guard.clone()
+    };
+
+    apply_click_through(&app, true);
+    app.emit(OVERLAY_STATE_EVENT, snapshot)
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Sets (or clears when `None`) the normalized capture crop region and forwards it to the engine.
+#[tauri::command]
+pub fn set_capture_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rect: Option<NormalizedRect>,
+) -> Result<(), String> {
+    let validated = match rect {
+        Some(raw) => Some(validate_and_clamp_crop(raw)?),
+        None => None,
+    };
+
+    let snapshot = {
+        let mut guard = state
+            .overlay_state
+            .lock()
+            .map_err(|_| "overlay state lock poisoned".to_string())?;
+        guard.crop_rect = validated.clone();
+        guard.selecting_region = false;
+        guard.click_through = true;
+        guard.clone()
+    };
+
+    apply_click_through(&app, true);
+    state.supervisor.send_command(
+        &app,
+        "set_crop_region",
+        Some(serde_json::json!({ "rect": validated })),
+    )?;
+    app.emit(OVERLAY_STATE_EVENT, snapshot)
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_and_clamp_crop, NormalizedRect};
+
+    #[test]
+    fn accepts_valid_normalized_crop() {
+        let rect = validate_and_clamp_crop(NormalizedRect {
+            x: 0.1,
+            y: 0.65,
+            width: 0.8,
+            height: 0.3,
+        })
+        .expect("valid crop");
+        assert!((rect.x - 0.1).abs() < 1e-6);
+        assert!((rect.width - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_tiny_or_out_of_bounds_crop() {
+        assert!(validate_and_clamp_crop(NormalizedRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.01,
+            height: 0.2,
+        })
+        .is_err());
+        assert!(validate_and_clamp_crop(NormalizedRect {
+            x: 0.7,
+            y: 0.1,
+            width: 0.5,
+            height: 0.2,
+        })
+        .is_err());
+    }
 }
