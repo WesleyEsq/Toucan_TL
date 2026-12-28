@@ -3,12 +3,14 @@
 
 //! Subprocess supervisor for the persistent `toucantl-engine serve` NDJSON CLI.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -40,6 +42,7 @@ struct RunningProcess {
 /// Thread-safe handle managing at most one persistent `toucantl-engine serve` child.
 pub struct EngineSupervisor {
     process: Mutex<Option<RunningProcess>>,
+    pending_methods: Mutex<HashMap<u64, String>>,
     next_id: AtomicU64,
     pub status: Mutex<EngineStatus>,
 }
@@ -48,6 +51,7 @@ impl Default for EngineSupervisor {
     fn default() -> Self {
         Self {
             process: Mutex::new(None),
+            pending_methods: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             status: Mutex::new(EngineStatus::Stopped),
         }
@@ -181,29 +185,61 @@ impl EngineSupervisor {
                         handle_engine_event(&app_handle, &event, payload);
                     }
                     Ok(EngineMessage::Response {
+                        id,
                         ok: true,
                         result: Some(res),
                         ..
                     }) => {
-                        if res.get("data_boundary").is_some() && res.get("mode").is_some() {
+                        let method = id.and_then(|req_id| {
+                            app_handle.try_state::<AppState>().and_then(|state| {
+                                state
+                                    .supervisor
+                                    .pending_methods
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut map| map.remove(&req_id))
+                            })
+                        });
+                        // Only emit `translation_config_updated` from the response path for
+                        // `get_translation_config`; mutating methods push the event directly.
+                        if method.as_deref() == Some("get_translation_config") {
                             let _ = app_handle.emit(TRANSLATION_CONFIG_EVENT, res);
                         }
                     }
                     Ok(EngineMessage::Response {
+                        id,
                         ok: false,
                         error: Some(err),
                         ..
                     }) => {
+                        if let Some(req_id) = id {
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                if let Ok(mut map) = state.supervisor.pending_methods.lock() {
+                                    map.remove(&req_id);
+                                }
+                            }
+                        }
                         eprintln!("[engine error] {}: {}", err.code, err.message);
                         let _ = app_handle.emit(ENGINE_ERROR_EVENT, err);
                     }
-                    Ok(EngineMessage::Response { .. }) => {}
+                    Ok(EngineMessage::Response { id, .. }) => {
+                        if let Some(req_id) = id {
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                if let Ok(mut map) = state.supervisor.pending_methods.lock() {
+                                    map.remove(&req_id);
+                                }
+                            }
+                        }
+                    }
                     Err(err) => {
                         eprintln!("[engine parse error] {err} (line: {trimmed})");
                     }
                 }
             }
             if let Some(state) = app_handle.try_state::<AppState>() {
+                if let Ok(mut map) = state.supervisor.pending_methods.lock() {
+                    map.clear();
+                }
                 state
                     .supervisor
                     .set_status(&app_handle, EngineStatus::Stopped);
@@ -229,24 +265,41 @@ impl EngineSupervisor {
         };
         let encoded = encode_request(&req).map_err(|err| err.to_string())?;
 
-        let mut proc_guard = self
-            .process
-            .lock()
-            .map_err(|_| "engine process lock poisoned".to_string())?;
-        let running = proc_guard
-            .as_mut()
-            .ok_or_else(|| "engine process is not running".to_string())?;
-        running
-            .stdin
-            .write_all(encoded.as_bytes())
-            .map_err(|err| err.to_string())?;
-        running.stdin.flush().map_err(|err| err.to_string())?;
+        if let Ok(mut map) = self.pending_methods.lock() {
+            map.insert(id, method.to_string());
+        }
+
+        let write_result = (|| -> Result<(), String> {
+            let mut proc_guard = self
+                .process
+                .lock()
+                .map_err(|_| "engine process lock poisoned".to_string())?;
+            let running = proc_guard
+                .as_mut()
+                .ok_or_else(|| "engine process is not running".to_string())?;
+            running
+                .stdin
+                .write_all(encoded.as_bytes())
+                .map_err(|err| err.to_string())?;
+            running.stdin.flush().map_err(|err| err.to_string())?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            if let Ok(mut map) = self.pending_methods.lock() {
+                map.remove(&id);
+            }
+            return Err(err);
+        }
         Ok(id)
     }
 
-    /// Gracefully stops the engine subprocess on application exit (no orphan processes).
+    /// Gracefully stops the engine subprocess on application exit with a bounded kill timeout.
     pub fn shutdown(&self) {
         let running = self.process.lock().ok().and_then(|mut g| g.take());
+        if let Ok(mut map) = self.pending_methods.lock() {
+            map.clear();
+        }
         if let Some(mut proc_handle) = running {
             let req = EngineRequest {
                 id: 0,
@@ -258,7 +311,26 @@ impl EngineSupervisor {
                 let _ = proc_handle.stdin.flush();
             }
             drop(proc_handle.stdin);
-            let _ = proc_handle.child.wait();
+
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match proc_handle.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = proc_handle.child.kill();
+                            let _ = proc_handle.child.wait();
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(_) => {
+                        let _ = proc_handle.child.kill();
+                        let _ = proc_handle.child.wait();
+                        break;
+                    }
+                }
+            }
         }
     }
 }

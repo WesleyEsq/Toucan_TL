@@ -50,108 +50,52 @@ if [[ ! -s "${OCR_JSON}" ]]; then
   .venv/bin/toucantl-engine bench local_samples --lang ja --runs 1 > "${OCR_JSON}"
 fi
 
-echo "==> [3/4] Fetching prebuilt llama-server (${BACKEND}) + Hy-MT3-1.8B-Q4_K_M.gguf into /tmp"
+echo "==> [3/4] Fetching pinned llama-server (${BACKEND}) + Hy-MT3-1.8B-Q4_K_M.gguf into /tmp"
 .venv/bin/python - "${LLAMA_DIR}" "${MODEL_FILE}" "${BACKEND}" <<'PY'
-import hashlib
-import os
-import re
+import asyncio
 import sys
-import tarfile
 from pathlib import Path
-import httpx
+from toucantl_engine.storage.downloader import (
+    DownloadAsset,
+    HYMT3_EXPECTED_SHA256,
+    HYMT3_FILENAME,
+    HYMT3_PACK_ID,
+    HYMT3_URL,
+    LLAMA_RELEASE_TAG,
+    download_file_verified,
+    extract_llama_archive,
+    find_llama_server_binary,
+    resolve_llama_release_asset,
+)
 
 llama_dir = Path(sys.argv[1])
 model_file = Path(sys.argv[2])
-backend = sys.argv[3]
+backend = "vulkan" if sys.argv[3] == "vulkan" else "cpu"
 
-def find_llama_server(root: Path) -> Path | None:
-    for candidate in root.rglob("llama-server"):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    return None
 
-def stream_download(url: str, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    sha = hashlib.sha256()
-    try:
-        with httpx.stream("GET", url, follow_redirects=True, timeout=300.0) as resp:
-            resp.raise_for_status()
-            total = int(resp.headers.get("content-length") or 0)
-            label = f" ({total / (1024 * 1024):.1f} MB)" if total else ""
-            print(f"    [fetch] {dest.name}{label}")
-            with tmp.open("wb") as handle:
-                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                    if chunk:
-                        handle.write(chunk)
-                        sha.update(chunk)
-        os.replace(tmp, dest)
-        print(f"    [ready] {dest.name} sha256={sha.hexdigest()[:16]}...")
-    except Exception:
-        if tmp.exists():
-            tmp.unlink()
-        raise
+async def main() -> None:
+    marker = llama_dir / f".backend_{backend}_{LLAMA_RELEASE_TAG}"
+    if not (marker.is_file() and find_llama_server_binary(llama_dir)):
+        asset = await resolve_llama_release_asset(backend, platform="linux")
+        print(f"    [fetch] {LLAMA_RELEASE_TAG} -> {asset.filename}")
+        archive = await download_file_verified(asset, llama_dir)
+        extract_llama_archive(archive, llama_dir)
+        archive.unlink(missing_ok=True)
+        marker.write_text(asset.filename, encoding="utf-8")
+    else:
+        print(f"    [cached] llama-server ({backend} {LLAMA_RELEASE_TAG})")
 
-marker = llama_dir / f".backend_{backend}"
-if not (marker.is_file() and find_llama_server(llama_dir)):
-    print(f"  -> Finding recent ggml-org/llama.cpp Linux x64 ({backend}) release")
-    rels = httpx.get(
-        "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15",
-        headers={"Accept": "application/vnd.github+json"},
-        follow_redirects=True,
-        timeout=30.0,
+    model_asset = DownloadAsset(
+        id=HYMT3_PACK_ID,
+        filename=HYMT3_FILENAME,
+        url=HYMT3_URL,
+        sha256=HYMT3_EXPECTED_SHA256,
     )
-    rels.raise_for_status()
-    if backend == "vulkan":
-        pattern = re.compile(r"^llama-.+-bin-ubuntu-vulkan-x64\.(tar\.gz|zip)$")
-    else:
-        pattern = re.compile(r"^llama-.+-bin-ubuntu-x64\.(tar\.gz|zip)$")
+    print(f"    [ensure] {model_asset.filename} (SHA-256 verified)")
+    await download_file_verified(model_asset, model_file.parent)
 
-    match = None
-    tag = None
-    for release in rels.json():
-        for asset in release.get("assets", []):
-            if pattern.match(asset.get("name", "")):
-                match = asset
-                tag = release.get("tag_name")
-                break
-        if match is not None:
-            break
 
-    if match is None:
-        sample = [
-            (r.get("tag_name"), [a.get("name") for a in r.get("assets", [])[:4]])
-            for r in rels.json()[:3]
-        ]
-        raise RuntimeError(f"Could not find Linux x64 {backend} archive. Recent releases: {sample}")
-
-    print(f"    [match] {tag} -> {match['name']}")
-    archive_path = llama_dir / match["name"]
-    if not archive_path.is_file():
-        stream_download(match["browser_download_url"], archive_path)
-
-    print(f"    [extract] {archive_path.name}")
-    if archive_path.name.endswith(".zip"):
-        import zipfile
-
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            zf.extractall(llama_dir)
-        # Ensure extracted executables retain +x bit.
-        for candidate in llama_dir.rglob("llama-server"):
-            candidate.chmod(candidate.stat().st_mode | 0o111)
-    else:
-        with tarfile.open(archive_path, "r:gz") as tf:
-            tf.extractall(llama_dir, filter="data")
-    marker.write_text(match["name"], encoding="utf-8")
-else:
-    print(f"    [cached] llama-server ({backend})")
-
-if model_file.is_file() and model_file.stat().st_size > 0:
-    print(f"    [cached] {model_file.name} ({model_file.stat().st_size / (1024 * 1024):.1f} MB)")
-else:
-    print("  -> Downloading tencent/Hy-MT3-1.8B-GGUF (Q4_K_M, Apache 2.0)")
-    url = "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf"
-    stream_download(url, model_file)
+asyncio.run(main())
 PY
 
 LLAMA_SERVER="$(find "${LLAMA_DIR}" -type f -name llama-server -perm -u+x | head -n 1)"

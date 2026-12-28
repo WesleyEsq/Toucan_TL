@@ -10,8 +10,10 @@ import contextlib
 import hashlib
 import os
 import re
+import shutil
 import sys
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,12 +28,14 @@ ProgressCallback = Callable[[int, int], None]
 
 HYMT3_PACK_ID = "hymt3-1.8b-q4_k_m"
 HYMT3_FILENAME = "Hy-MT3-1.8B-Q4_K_M.gguf"
-HYMT3_URL = "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf"
+HYMT3_REVISION = "02969629feae5b30a9c084179517a5de188f8862"
+HYMT3_URL = (
+    f"https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/{HYMT3_REVISION}/{HYMT3_FILENAME}"
+)
+HYMT3_EXPECTED_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
 
-# Pin checksum once a specific revision is locked for release; None allows initial opt-in fetch.
-HYMT3_EXPECTED_SHA256: str | None = None
-
-_LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15"
+LLAMA_RELEASE_TAG = "b13762"
+_LLAMA_RELEASE_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_RELEASE_TAG}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +46,34 @@ class DownloadAsset:
     filename: str
     url: str
     sha256: str | None = None
+
+
+_PINNED_LLAMA_ASSETS: dict[tuple[str, LlamaBackend], DownloadAsset] = {
+    ("linux", "cpu"): DownloadAsset(
+        id="llama-server-cpu",
+        filename=f"llama-{LLAMA_RELEASE_TAG}-bin-ubuntu-x64.tar.gz",
+        url=f"{_LLAMA_RELEASE_BASE}/llama-{LLAMA_RELEASE_TAG}-bin-ubuntu-x64.tar.gz",
+        sha256="f310e79f14c011ff1bbecd1bd9699abb58dc99fd5f2e0e5db6980ee5896d4701",
+    ),
+    ("linux", "vulkan"): DownloadAsset(
+        id="llama-server-vulkan",
+        filename=f"llama-{LLAMA_RELEASE_TAG}-bin-ubuntu-vulkan-x64.tar.gz",
+        url=f"{_LLAMA_RELEASE_BASE}/llama-{LLAMA_RELEASE_TAG}-bin-ubuntu-vulkan-x64.tar.gz",
+        sha256="0819d672a38dfb910f92ae3350a096e895e116fcd0c23645d235c15cbb59cb99",
+    ),
+    ("win32", "cpu"): DownloadAsset(
+        id="llama-server-cpu",
+        filename=f"llama-{LLAMA_RELEASE_TAG}-bin-win-cpu-x64.zip",
+        url=f"{_LLAMA_RELEASE_BASE}/llama-{LLAMA_RELEASE_TAG}-bin-win-cpu-x64.zip",
+        sha256="cfce628e9e7cd1b917cbfe371a20664ae53ac45dda018f9acca37d7a74f00dfe",
+    ),
+    ("win32", "vulkan"): DownloadAsset(
+        id="llama-server-vulkan",
+        filename=f"llama-{LLAMA_RELEASE_TAG}-bin-win-vulkan-x64.zip",
+        url=f"{_LLAMA_RELEASE_BASE}/llama-{LLAMA_RELEASE_TAG}-bin-win-vulkan-x64.zip",
+        sha256="c2c15296dce33e3a2b84450fa0435e5531a989bd639734a44f28508d10dbdb56",
+    ),
+}
 
 
 def default_hymt3_dir() -> Path:
@@ -177,41 +209,65 @@ def _cleanup_part(path: Path) -> None:
 
 
 def extract_llama_archive(archive_path: Path, dest_dir: Path) -> Path:
-    """Safely extract a `llama.cpp` zip or tar.gz archive and return the `llama-server` path."""
+    """Safely extract a `llama.cpp` zip or tar.gz archive into a clean directory."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    root_resolved = dest_dir.resolve()
+    archive_resolved = archive_path.resolve()
 
-    if archive_path.name.endswith(".zip"):
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            for member in zf.infolist():
-                target = (dest_dir / member.filename).resolve()
-                if (
-                    not str(target).startswith(str(root_resolved) + os.sep)
-                    and target != root_resolved
-                ):
-                    raise StorageError(
-                        f"unsafe archive entry rejected: {member.filename}",
-                        code="archive_unsafe_path",
-                    )
-            zf.extractall(dest_dir)
-    else:
-        with tarfile.open(archive_path, "r:gz") as tf:
-            for member in tf.getmembers():
-                target = (dest_dir / member.name).resolve()
-                if (
-                    not str(target).startswith(str(root_resolved) + os.sep)
-                    and target != root_resolved
-                ):
-                    raise StorageError(
-                        f"unsafe archive entry rejected: {member.name}",
-                        code="archive_unsafe_path",
-                    )
-            tf.extractall(dest_dir, filter="data")
+    staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=dest_dir.parent))
+    staging_resolved = staging.resolve()
+    try:
+        if archive_path.name.endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for member in zf.infolist():
+                    target = (staging / member.filename).resolve()
+                    if (
+                        not str(target).startswith(str(staging_resolved) + os.sep)
+                        and target != staging_resolved
+                    ):
+                        raise StorageError(
+                            f"unsafe archive entry rejected: {member.filename}",
+                            code="archive_unsafe_path",
+                        )
+                zf.extractall(staging)
+        else:
+            with tarfile.open(archive_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    target = (staging / member.name).resolve()
+                    if (
+                        not str(target).startswith(str(staging_resolved) + os.sep)
+                        and target != staging_resolved
+                    ):
+                        raise StorageError(
+                            f"unsafe archive entry rejected: {member.name}",
+                            code="archive_unsafe_path",
+                        )
+                tf.extractall(staging, filter="data")
 
-    if sys.platform != "win32":
-        for candidate in dest_dir.rglob("llama-server"):
-            if candidate.is_file():
-                candidate.chmod(candidate.stat().st_mode | 0o111)
+        if sys.platform != "win32":
+            for candidate in staging.rglob("llama-server"):
+                if candidate.is_file():
+                    candidate.chmod(candidate.stat().st_mode | 0o111)
+
+        if find_llama_server_binary(staging) is None:
+            raise StorageError(
+                f"extracted archive missing llama-server executable: {archive_path.name}",
+                code="archive_missing_binary",
+            )
+
+        # Clear stale extracted files/libraries from prior versions before moving new files in.
+        for existing in list(dest_dir.iterdir()):
+            if existing.resolve() == archive_resolved:
+                continue
+            if existing.is_dir():
+                shutil.rmtree(existing)
+            else:
+                existing.unlink()
+
+        for entry in list(staging.iterdir()):
+            shutil.move(str(entry), str(dest_dir / entry.name))
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
     binary = find_llama_server_binary(dest_dir)
     if binary is None:
@@ -228,39 +284,17 @@ async def resolve_llama_release_asset(
     platform: str | None = None,
     client: Any = None,
 ) -> DownloadAsset:
-    """Find the most recent official `llama.cpp` archive matching OS and backend."""
-    target_platform = platform if platform is not None else sys.platform
-    pattern = llama_release_asset_pattern(target_platform, backend)
-
-    owns_client = client is None
-    if owns_client:
-        httpx_mod = _import_httpx()
-        client = httpx_mod.AsyncClient(follow_redirects=True, timeout=30.0)
-
-    try:
-        resp = await client.get(
-            _LLAMA_RELEASES_API,
-            headers={"Accept": "application/vnd.github+json"},
-        )
-        if resp.status_code >= 400:
-            raise StorageError(
-                f"failed to query llama.cpp releases (HTTP {resp.status_code})",
-                code="release_lookup_failed",
-            )
-        releases = resp.json()
-        for release in releases if isinstance(releases, list) else []:
-            for asset in release.get("assets", []):
-                name = str(asset.get("name", ""))
-                url = str(asset.get("browser_download_url", ""))
-                if pattern.match(name) and url:
-                    return DownloadAsset(id=f"llama-server-{backend}", filename=name, url=url)
+    """Return the pinned, SHA-256 verified `ggml-org/llama.cpp` archive for OS and backend."""
+    del client  # Retained for call-site compatibility; assets are statically pinned.
+    raw_platform = platform if platform is not None else sys.platform
+    target_platform = "win32" if raw_platform == "win32" else "linux"
+    asset = _PINNED_LLAMA_ASSETS.get((target_platform, backend))
+    if asset is None:
         raise StorageError(
-            f"no prebuilt llama.cpp archive found for {target_platform}/{backend}",
+            f"no pinned llama.cpp archive found for {target_platform}/{backend}",
             code="release_asset_not_found",
         )
-    finally:
-        if owns_client:
-            await client.aclose()
+    return asset
 
 
 async def download_hymt3_pack(
@@ -270,6 +304,9 @@ async def download_hymt3_pack(
     cancel_event: asyncio.Event | None = None,
 ) -> tuple[Path, Path]:
     """Ensure both `llama-server` (`backend`) and `Hy-MT3-1.8B-Q4_K_M.gguf` are installed."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise StorageError("download cancelled", code="download_cancelled")
+
     runtime_dir = default_llama_runtime_dir(backend)
     binary = find_llama_server_binary(runtime_dir)
     if binary is None:
@@ -284,8 +321,14 @@ async def download_hymt3_pack(
             ),
             cancel_event=cancel_event,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            _cleanup_part(archive)
+            raise StorageError("download cancelled", code="download_cancelled")
         binary = await asyncio.to_thread(extract_llama_archive, archive, runtime_dir)
         _cleanup_part(archive)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise StorageError("download cancelled", code="download_cancelled")
 
     model_asset = DownloadAsset(
         id=HYMT3_PACK_ID,

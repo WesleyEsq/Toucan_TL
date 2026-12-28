@@ -190,7 +190,17 @@ class OpenAiCompatProvider:
             content, tokens = _extract_completion_content(raw_text)
             return content.strip(), tokens
 
-        pairs = await asyncio.gather(*(run_one(b.text) for b in request.blocks))
+        tasks: list[asyncio.Task[tuple[str, int | None]]] = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                for block in request.blocks:
+                    tasks.append(group.create_task(run_one(block.text)))
+        except* ProviderError as exc_group:
+            raise exc_group.exceptions[0] from None
+        except* Exception as exc_group:
+            raise exc_group.exceptions[0] from None
+
+        pairs = [task.result() for task in tasks]
         translated = tuple(text for text, _ in pairs)
         token_values = [tok for _, tok in pairs]
         total_tokens = (

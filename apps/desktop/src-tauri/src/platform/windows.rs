@@ -3,7 +3,7 @@
 
 //! Windows 10/11 OS shell stubs for Win32 overlays and global hotkeys.
 //! Concrete Win32 calls (`WS_EX_TRANSPARENT`, `WDA_EXCLUDEFROMCAPTURE`, `RegisterHotKey`)
-//! are implemented and verified on Windows in Phase 3.
+//! are not implemented yet.
 
 use super::{
     HotkeyAction, HotkeyManager, OverlayController, PlatformBundle, PlatformCapabilities,

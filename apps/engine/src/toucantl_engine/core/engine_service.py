@@ -9,7 +9,7 @@ import asyncio
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +102,8 @@ class EngineService:
         emit_event: EventSink | None = None,
         secret_store: SecretStore | None = None,
         settings_path: Path | None = None,
+        ocr_factory: Callable[[LanguageCode], Any] | None = None,
+        stream_factory: Callable[[int], Any] | None = None,
     ) -> None:
         self._session_id: SessionId = SessionId(1)
         self._session_state: SessionState = IdleState()
@@ -111,6 +113,8 @@ class EngineService:
             secret_store if secret_store is not None else KeyringSecretStore()
         )
         self._settings_path = settings_path
+        self._ocr_factory = ocr_factory
+        self._stream_factory = stream_factory
         self._settings: TranslationSettings = load_translation_settings(settings_path)
         self._provider: TranslationProvider | None = None
         self._llama_sidecar: LlamaServerSidecar | None = None
@@ -125,6 +129,7 @@ class EngineService:
         self._active_coordinator: WatchCoordinator | None = None
         self._crop_rect: NormalizedRect | None = None
         self._ocr_engine: Any = None
+        self._ocr_lang: str | None = None
         self._last_ocr_size: list[int] = [0, 0]
         dev_log(
             "engine",
@@ -145,10 +150,33 @@ class EngineService:
 
     def translation_config_payload(self) -> dict[str, Any]:
         payload = self._settings.to_dict()
+        installed_backends = {
+            "cpu": is_local_hymt3_installed("cpu"),
+            "vulkan": is_local_hymt3_installed("vulkan"),
+        }
         payload["has_api_key"] = self._has_api_key()
-        payload["hymt3_installed"] = is_local_hymt3_installed(self._settings.llama_backend)
+        payload["hymt3_installed"] = installed_backends[self._settings.llama_backend]
+        payload["hymt3_installed_backends"] = installed_backends
         payload["downloading"] = self._download_task is not None and not self._download_task.done()
         return payload
+
+    def _bump_session_id(self) -> SessionId:
+        self._session_id = SessionId(int(self._session_id) + 1)
+        return self._session_id
+
+    def _create_ocr_engine(self, language: LanguageCode) -> Any:
+        if self._ocr_factory is not None:
+            return self._ocr_factory(language)
+        from toucantl_engine.ocr.rapidocr_backend import RapidOcrEngine
+
+        return RapidOcrEngine(language)
+
+    def _create_capture_stream(self, fps: int) -> Any:
+        if self._stream_factory is not None:
+            return self._stream_factory(fps)
+        from toucantl_engine.capture.wayland_portal import WaylandPortalStream
+
+        return WaylandPortalStream(fps=fps)
 
     def _has_api_key(self) -> bool:
         try:
@@ -184,9 +212,13 @@ class EngineService:
             max_retries=0 if is_local else 1,
         )
 
-    async def _build_provider(self, settings: TranslationSettings) -> TranslationProvider | None:
+    async def _build_provider(
+        self,
+        settings: TranslationSettings,
+        *,
+        override_api_key: SecretString | None = None,
+    ) -> TranslationProvider | None:
         if settings.mode == "ocr_only":
-            await self._stop_llama_sidecar()
             return None
 
         if settings.mode == "builtin_hymt3":
@@ -198,7 +230,6 @@ class EngineService:
                 or not self._llama_sidecar.is_running
                 or self._llama_backend_running != settings.llama_backend
             ):
-                await self._stop_llama_sidecar()
                 binary = find_llama_server_binary(default_llama_runtime_dir(settings.llama_backend))
                 model_path = default_hymt3_dir() / HYMT3_FILENAME
                 if binary is None or not model_path.is_file():
@@ -206,6 +237,7 @@ class EngineService:
                         "Built-in Hy-MT3-1.8B pack is not downloaded yet.",
                         code="model_missing",
                     )
+                await self._stop_llama_sidecar()
                 sidecar = LlamaServerSidecar(
                     LlamaServerConfig(
                         binary_path=binary,
@@ -230,10 +262,13 @@ class EngineService:
                 max_concurrency=2,
             )
 
-        await self._stop_llama_sidecar()
         api_key: SecretString | None = None
         if settings.mode == "cloud_byok":
-            api_key = self._secret_store.get_secret(DEFAULT_KEYRING_SERVICE, API_KEY_ACCOUNT)
+            api_key = (
+                override_api_key
+                if override_api_key is not None
+                else self._secret_store.get_secret(DEFAULT_KEYRING_SERVICE, API_KEY_ACCOUNT)
+            )
             if api_key is None:
                 raise ProviderError(
                     "Cloud BYOK mode requires an API key saved in your OS keyring.",
@@ -320,6 +355,7 @@ class EngineService:
                 on_translating=on_translating,
                 on_error=on_error,
                 on_clear=self._emit_clear_overlay,
+                session_id=self._session_id,
             )
         return self._translation_session
 
@@ -344,13 +380,14 @@ class EngineService:
             else self._settings.stability_ms
         )
 
+        # Validate language codes and candidate provider before mutating secrets or running sidecar.
+        LanguageCode(source_lang)
+        LanguageCode(target_lang)
+
         raw_key = params.get("api_key")
-        if isinstance(raw_key, str) and raw_key.strip():
-            self._secret_store.set_secret(
-                DEFAULT_KEYRING_SERVICE,
-                API_KEY_ACCOUNT,
-                SecretString(raw_key.strip()),
-            )
+        submitted_key = (
+            SecretString(raw_key.strip()) if isinstance(raw_key, str) and raw_key.strip() else None
+        )
 
         next_settings = TranslationSettings(
             mode=raw_mode,  # type: ignore[arg-type]
@@ -361,16 +398,29 @@ class EngineService:
             stability_ms=stability_ms,
             llama_backend=raw_backend,  # type: ignore[arg-type]
         )
-        next_provider = await self._build_provider(next_settings)
+        next_provider = await self._build_provider(next_settings, override_api_key=submitted_key)
+
+        if submitted_key is not None:
+            self._secret_store.set_secret(
+                DEFAULT_KEYRING_SERVICE,
+                API_KEY_ACCOUNT,
+                submitted_key,
+            )
+
+        if next_settings.mode != "builtin_hymt3":
+            await self._stop_llama_sidecar()
+
         await self._close_provider()
         self._settings = next_settings
         self._provider = next_provider
         save_translation_settings(next_settings, self._settings_path)
 
+        next_sid = self._bump_session_id()
         session = self._ensure_translation_session()
         await session.reconfigure(
             provider=next_provider,
             config=self._session_config(next_settings),
+            session_id=next_sid,
         )
 
         payload = self.translation_config_payload()
@@ -454,19 +504,14 @@ class EngineService:
         self._secret_store.delete_secret(DEFAULT_KEYRING_SERVICE, API_KEY_ACCOUNT)
         if self._settings.mode == "cloud_byok":
             await self._close_provider()
-            self._settings = TranslationSettings(
-                mode="ocr_only",
-                base_url=self._settings.base_url,
-                model=self._settings.model,
-                source_lang=self._settings.source_lang,
-                target_lang=self._settings.target_lang,
-                stability_ms=self._settings.stability_ms,
-            )
+            self._settings = replace(self._settings, mode="ocr_only")
             save_translation_settings(self._settings, self._settings_path)
+            next_sid = self._bump_session_id()
             session = self._ensure_translation_session()
             await session.reconfigure(
                 provider=None,
                 config=self._session_config(self._settings),
+                session_id=next_sid,
             )
         payload = self.translation_config_payload()
         self._emit_event("translation_config_updated", payload)
@@ -499,11 +544,11 @@ class EngineService:
                 "engine",
                 f"crop set x={r.x:.3f} y={r.y:.3f} w={r.width:.3f} h={r.height:.3f}",
             )
+        next_sid = self._bump_session_id()
         if self._active_coordinator is not None:
             self._active_coordinator.reset()
         if self._translation_session is not None:
-            await self._translation_session.cancel_all()
-            self._translation_session.reset_tracking()
+            await self._translation_session.invalidate_session(next_sid)
         if self._watch_stop is not None and not self._watch_stop.is_set():
             self._emit_event(
                 "overlay_blocks_ready",
@@ -521,7 +566,7 @@ class EngineService:
         lang_str = str(params.get("lang", self._settings.source_lang))
         fps = int(params.get("fps", 10))
         language = LanguageCode(lang_str)
-        self._session_id = SessionId(int(self._session_id) + 1)
+        next_sid = self._bump_session_id()
 
         if self._settings.mode != "ocr_only" and self._provider is None:
             self._provider = await self._build_provider(self._settings)
@@ -535,20 +580,23 @@ class EngineService:
         await session.reconfigure(
             provider=self._provider,
             config=self._session_config(self._settings, source_lang=language),
+            session_id=next_sid,
         )
 
-        from toucantl_engine.capture.wayland_portal import WaylandPortalStream
-        from toucantl_engine.ocr.rapidocr_backend import RapidOcrEngine
-
-        if self._ocr_engine is None:
-            self._ocr_engine = await asyncio.to_thread(RapidOcrEngine, language)
+        target_lang_key = language.value.lower()
+        if self._ocr_engine is None or self._ocr_lang != target_lang_key:
+            # Release previous ONNX sessions before loading the new language model.
+            self._ocr_engine = None
+            self._ocr_lang = None
+            self._ocr_engine = await asyncio.to_thread(self._create_ocr_engine, language)
+            self._ocr_lang = target_lang_key
             self._ocr_backend = self._ocr_engine.capabilities.id
 
         engine = self._ocr_engine
         slot = LatestFrameSlot()
         stop_event = asyncio.Event()
         self._watch_stop = stop_event
-        stream = WaylandPortalStream(fps=fps)
+        stream = self._create_capture_stream(fps)
         self._active_stream = stream
         self._last_ocr_size = [0, 0]
 
@@ -559,6 +607,8 @@ class EngineService:
             return engine.recognize_frame(frame)
 
         def emit_blocks(blocks: list[OcrBlock]) -> None:
+            if stop_event.is_set():
+                return
             if self._settings.mode == "ocr_only" or self._provider is None:
                 self._emit_overlay_blocks(blocks)
                 return
@@ -582,6 +632,8 @@ class EngineService:
 
         def on_frame(frame: CaptureFrame) -> None:
             nonlocal saw_first_frame
+            if stop_event.is_set():
+                return
             self._last_ocr_size[0] = frame.width
             self._last_ocr_size[1] = frame.height
             if not saw_first_frame:
@@ -610,8 +662,9 @@ class EngineService:
                 self._set_state(ErrorState(code="stream_error", message=str(exc)))
             finally:
                 stop_event.set()
+                session.reset_tracking()
                 await session.cancel_all()
-                emit_clear()
+                self._emit_clear_overlay()
 
         async def run_worker() -> None:
             await coordinator.run_forever(slot, stop_event)

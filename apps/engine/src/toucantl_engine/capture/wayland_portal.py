@@ -9,12 +9,15 @@ import asyncio
 import contextlib
 import os
 import shutil
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from typing import Any
 
+from toucantl_engine.core.devlog import dev_log, is_dev_log_enabled
 from toucantl_engine.core.errors import CaptureError
 from toucantl_engine.core.types import CaptureFrame, CaptureSourceType, CaptureTarget, PixelFormat
 
@@ -348,8 +351,6 @@ class WaylandPortalStream:
         on_frame: Callable[[CaptureFrame], None],
         stop_event: asyncio.Event,
     ) -> None:
-        import subprocess
-
         cmd = [
             "gst-launch-1.0",
             "-q",
@@ -372,11 +373,12 @@ class WaylandPortalStream:
             "fdsink",
             "fd=1",
         ]
+        log_stderr = is_dev_log_enabled()
         try:
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.PIPE if log_stderr else subprocess.DEVNULL,
                 pass_fds=(pw_fd,),
             )
         finally:
@@ -384,6 +386,20 @@ class WaylandPortalStream:
                 os.close(pw_fd)
 
         self._gst_proc = proc
+        if log_stderr and proc.stderr is not None:
+            err_pipe = proc.stderr
+
+            def _drain_stderr() -> None:
+                try:
+                    for raw_line in err_pipe:
+                        text = raw_line.decode("utf-8", errors="replace").strip()
+                        if text:
+                            dev_log("gst", text)
+                except OSError:
+                    pass
+
+            threading.Thread(target=_drain_stderr, name="gst-stderr-drain", daemon=True).start()
+
         stdout = proc.stdout
         if stdout is None:
             raise CaptureError("failed to open GStreamer stdout pipe", code="gstreamer_failed")

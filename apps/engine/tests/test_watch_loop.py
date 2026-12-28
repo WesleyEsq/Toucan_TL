@@ -167,6 +167,40 @@ class WatchLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(remapped.width, 0.25)
         self.assertAlmostEqual(remapped.height, 0.125)
 
+    async def test_late_ocr_result_after_stop_event_is_dropped(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        emitted: list[list[OcrBlock]] = []
+
+        def slow_ocr(_frame: CaptureFrame) -> list[OcrBlock]:
+            entered.set()
+            release.wait(timeout=2.0)
+            return [
+                OcrBlock(
+                    text="stale",
+                    bbox=NormalizedRect(0.1, 0.1, 0.2, 0.1),
+                    orientation=TextOrientation.HORIZONTAL,
+                    confidence=0.95,
+                    backdrop_hex="#000000",
+                )
+            ]
+
+        coord = WatchCoordinator(
+            gate=FrameGate(FrameGateConfig(settle_frames=1)),
+            run_ocr=slow_ocr,
+            on_blocks=emitted.append,
+            on_clear=lambda: None,
+        )
+        stop_event = asyncio.Event()
+        task = asyncio.create_task(coord.process_frame(_frame(50, 1), stop_event=stop_event))
+        await asyncio.to_thread(entered.wait, 2.0)
+
+        stop_event.set()
+        release.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        self.assertEqual(emitted, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,9 +51,12 @@ def build_llama_server_command(
     config: LlamaServerConfig,
     *,
     port: int,
-    api_key: SecretString,
 ) -> list[str]:
-    """Build argv for a locked-down loopback-only `llama-server` process."""
+    """Build argv for a locked-down loopback-only `llama-server` process.
+
+    The per-session API key is passed via `LLAMA_API_KEY` in the subprocess environment
+    (see `build_llama_server_env`) rather than on `argv` so it stays out of process listings.
+    """
     threads = config.threads if config.threads is not None else default_llama_threads()
     gpu_layers = "99" if config.backend == "vulkan" else "0"
     return [
@@ -64,8 +67,6 @@ def build_llama_server_command(
         "127.0.0.1",
         "--port",
         str(port),
-        "--api-key",
-        api_key.expose_secret(),
         "-c",
         str(max(512, config.context_size)),
         "-np",
@@ -76,6 +77,24 @@ def build_llama_server_command(
         gpu_layers,
         "--log-disable",
     ]
+
+
+def build_llama_server_env(
+    config: LlamaServerConfig,
+    *,
+    api_key: SecretString,
+    base_env: dict[str, str] | None = None,
+    platform: str | None = None,
+) -> dict[str, str]:
+    """Build subprocess environment with `LLAMA_API_KEY` and shared library paths."""
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    env["LLAMA_API_KEY"] = api_key.expose_secret()
+    target_platform = platform if platform is not None else sys.platform
+    if target_platform != "win32":
+        lib_dir = str(config.binary_path.parent)
+        prev = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+    return env
 
 
 class LlamaServerSidecar:
@@ -121,13 +140,8 @@ class LlamaServerSidecar:
 
         port = allocate_free_loopback_port()
         token = SecretString(secrets.token_urlsafe(32))
-        cmd = build_llama_server_command(self._config, port=port, api_key=token)
-
-        env = os.environ.copy()
-        if sys.platform != "win32":
-            lib_dir = str(self._config.binary_path.parent)
-            prev = env.get("LD_LIBRARY_PATH", "")
-            env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+        cmd = build_llama_server_command(self._config, port=port)
+        env = build_llama_server_env(self._config, api_key=token)
 
         creationflags = 0
         if sys.platform == "win32":

@@ -63,7 +63,12 @@ class WatchCoordinator:
     def reset(self) -> None:
         self._gate.reset()
 
-    async def process_frame(self, frame: CaptureFrame) -> GateAction:
+    async def process_frame(
+        self,
+        frame: CaptureFrame,
+        *,
+        stop_event: asyncio.Event | None = None,
+    ) -> GateAction:
         crop = self._get_crop() if self._get_crop is not None else None
         working = crop_frame(frame, crop) if crop is not None else frame
 
@@ -81,11 +86,14 @@ class WatchCoordinator:
                 f"still={m.still_ticks} motion={m.motion_ticks}",
             )
         if action == GateAction.CLEAR_AND_WAIT:
-            self._on_clear()
+            if stop_event is None or not stop_event.is_set():
+                self._on_clear()
             return action
 
         # Run CPU-bound OCR outside the event loop so cancellation/stdio remain responsive.
         blocks = await asyncio.to_thread(self._run_ocr, working)
+        if stop_event is not None and stop_event.is_set():
+            return action
         if crop is not None and blocks:
             blocks = [
                 OcrBlock(
@@ -114,4 +122,4 @@ class WatchCoordinator:
             if stop_task in done:
                 return
             frame = get_task.result()
-            await self.process_frame(frame)
+            await self.process_frame(frame, stop_event=stop_event)

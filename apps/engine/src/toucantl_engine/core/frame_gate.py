@@ -197,6 +197,18 @@ class FrameGate:
             grid_w=self._config.thumb_width,
             grid_h=self._config.thumb_height,
         )
+        if not thumb:
+            self.last_metrics = GateMetrics(
+                action=GateAction.SKIP,
+                reason="invalid_frame",
+                global_diff=0.0,
+                peak_tile=0.0,
+                still_ticks=self._still_ticks,
+                motion_ticks=self._motion_ticks,
+                thumb_w=0,
+                thumb_h=0,
+            )
+            return GateAction.SKIP
 
         if self._last_processed is None or self._prev_seen is None or self._last_dims != (tw, th):
             reason = "first_frame" if self._last_processed is None else "dims_changed"

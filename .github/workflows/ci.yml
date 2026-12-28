@@ -60,11 +60,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install frontend dependencies and build
+      - name: Install frontend dependencies, test, and build
         working-directory: apps/desktop
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm test
           npm run build
 
       - uses: dtolnay/rust-toolchain@stable
@@ -107,10 +108,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build frontend dist for Tauri codegen
+      - name: Test and build frontend dist for Tauri codegen
         working-directory: apps/desktop
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
       - uses: dtolnay/rust-toolchain@stable

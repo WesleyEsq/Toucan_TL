@@ -167,6 +167,21 @@ class FrameGateTest(unittest.TestCase):
         self.assertEqual(gate.evaluate(_solid_frame(80, 80, 80)), GateAction.WAIT_SETTLING)
         self.assertEqual(gate.evaluate(_solid_frame(100, 100, 100)), GateAction.PROCESS_OCR)
 
+    def test_empty_or_truncated_frame_skips_without_triggering_ocr(self) -> None:
+        gate = FrameGate()
+        truncated = CaptureFrame(
+            width=32,
+            height=18,
+            format=PixelFormat.RGB8,
+            timestamp_ms=1,
+            data=b"\x00\x01",
+        )
+        self.assertEqual(gate.evaluate(truncated), GateAction.SKIP)
+        assert gate.last_metrics is not None
+        self.assertEqual(gate.last_metrics.reason, "invalid_frame")
+        # Next valid frame must still process normally as first_frame.
+        self.assertEqual(gate.evaluate(_solid_frame(50, 50, 50)), GateAction.PROCESS_OCR)
+
 
 if __name__ == "__main__":
     unittest.main()

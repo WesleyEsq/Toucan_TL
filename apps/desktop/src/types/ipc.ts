@@ -110,6 +110,7 @@ export interface TranslationConfig {
   data_boundary: DataBoundary;
   has_api_key: boolean;
   hymt3_installed: boolean;
+  hymt3_installed_backends?: Record<LlamaBackend, boolean>;
   downloading: boolean;
 }
 

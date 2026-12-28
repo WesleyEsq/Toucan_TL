@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wesley Esquivel
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { OverlayView } from "./OverlayView";
@@ -92,6 +92,7 @@ function MainControlWindow() {
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const [liveBlockCount, setLiveBlockCount] = useState(0);
   const [streamLang, setStreamLang] = useState("ja");
+  const prevServerSourceLangRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
 
@@ -177,7 +178,13 @@ function MainControlWindow() {
     const unlistenConfig = listen<TranslationConfig>(TRANSLATION_CONFIG_EVENT, (event) => {
       if (!active) return;
       setTranslationConfig(event.payload);
-      setStreamLang(event.payload.source_lang);
+      if (
+        prevServerSourceLangRef.current === null ||
+        prevServerSourceLangRef.current !== event.payload.source_lang
+      ) {
+        prevServerSourceLangRef.current = event.payload.source_lang;
+        setStreamLang(event.payload.source_lang);
+      }
     });
 
     const unlistenError = listen<EngineErrorEvent>(ENGINE_ERROR_EVENT, (event) => {

@@ -339,6 +339,82 @@ class TranslationSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outputs), 1)
         self.assertEqual(outputs[0].translated_texts, ("EN:first",))
 
+    async def test_full_cache_hit_cancels_obsolete_in_flight_request(self) -> None:
+        gate = asyncio.Event()
+        started = asyncio.Event()
+        provider = _FakeProvider(supports_cancellation=True, gate=gate, started=started)
+        outputs: list[TranslatedBatch] = []
+        session = TranslationSession(
+            provider=provider,
+            config=_config(),
+            on_translated=outputs.append,
+        )
+
+        # Populate cache for "cached".
+        gate.set()
+        await session.submit_blocks([_block("cached")])
+        await session.wait_idle()
+        self.assertEqual(len(outputs), 1)
+
+        # Start slow in-flight translation for "slow".
+        gate.clear()
+        started.clear()
+        await session.submit_blocks([_block("slow")])
+        await started.wait()
+
+        # Revert to "cached": must display immediately AND cancel "slow".
+        await session.submit_blocks([_block("cached")])
+        gate.set()
+        await session.wait_idle()
+
+        self.assertEqual(provider.cancelled, [2])
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(outputs[-1].translated_texts, ("EN:cached",))
+
+    async def test_superseded_in_flight_error_is_suppressed_after_newer_cache_hit(self) -> None:
+        gate = asyncio.Event()
+        started = asyncio.Event()
+
+        class _NonCancelErrorProvider(_FakeProvider):
+            async def translate(self, request: TranslationRequest) -> TranslationResult:
+                self.calls.append(request)
+                if self._started is not None:
+                    self._started.set()
+                if request.blocks[0].text == "slow_fail":
+                    await gate.wait()
+                    raise ProviderError("late failure", code="timeout")
+                return TranslationResult(
+                    session_id=request.session_id,
+                    seq_id=request.seq_id,
+                    translated_blocks=tuple(f"EN:{b.text}" for b in request.blocks),
+                    usage=UsageReport(unit=UsageUnit.TOKENS, amount=5),
+                )
+
+        provider = _NonCancelErrorProvider(supports_cancellation=False, started=started)
+        outputs: list[TranslatedBatch] = []
+        errors: list[tuple[str, str]] = []
+        session = TranslationSession(
+            provider=provider,
+            config=_config(max_retries=0),
+            on_translated=outputs.append,
+            on_error=lambda _sid, code, msg: errors.append((code, msg)),
+        )
+
+        await session.submit_blocks([_block("cached")])
+        await session.wait_idle()
+
+        started.clear()
+        await session.submit_blocks([_block("slow_fail")])
+        await started.wait()
+
+        # Cache hit displays seq_id=3 while seq_id=2 is still running.
+        await session.submit_blocks([_block("cached")])
+        gate.set()
+        await session.wait_idle()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(outputs[-1].translated_texts, ("EN:cached",))
+
 
 if __name__ == "__main__":
     unittest.main()

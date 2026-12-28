@@ -3,6 +3,7 @@
 
 //! Thin Tauri IPC command handlers for OS shell status and overlay control.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -188,10 +189,25 @@ pub(crate) fn apply_click_through(app: &AppHandle, enabled: bool) {
     }
 }
 
+static PLACEMENT_GEN: AtomicU64 = AtomicU64::new(0);
+static CLICK_THROUGH_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn cancel_pending_placement() {
+    PLACEMENT_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+fn cancel_pending_click_through() {
+    CLICK_THROUGH_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
 fn schedule_reapply_click_through(app: AppHandle) {
+    let gen = CLICK_THROUGH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
         for delay_ms in [50_u64, 180_u64] {
             thread::sleep(Duration::from_millis(delay_ms));
+            if CLICK_THROUGH_GEN.load(Ordering::SeqCst) != gen {
+                break;
+            }
             apply_click_through(&app, current_click_through(&app));
         }
     });
@@ -212,14 +228,21 @@ pub(crate) fn schedule_place_overlay(
     rect: LogicalRect,
     keep_above: bool,
 ) {
+    let gen = PLACEMENT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
         for delay_ms in [50_u64, 160_u64] {
             thread::sleep(Duration::from_millis(delay_ms));
+            if PLACEMENT_GEN.load(Ordering::SeqCst) != gen {
+                break;
+            }
             if let Err(err) = platform
                 .overlay
                 .place_overlay(OVERLAY_WINDOW_TITLE, rect, keep_above)
             {
                 eprintln!("[overlay] place_overlay skipped: {err}");
+                break;
+            }
+            if PLACEMENT_GEN.load(Ordering::SeqCst) != gen {
                 break;
             }
             apply_click_through(&app, current_click_through(&app));
@@ -236,9 +259,13 @@ pub(crate) fn schedule_auto_place_window(
     height: u32,
     keep_above: bool,
 ) {
+    let gen = PLACEMENT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
         for delay_ms in [60_u64, 200_u64] {
             thread::sleep(Duration::from_millis(delay_ms));
+            if PLACEMENT_GEN.load(Ordering::SeqCst) != gen {
+                break;
+            }
             if let Err(err) = platform.overlay.auto_place_on_window_size(
                 OVERLAY_WINDOW_TITLE,
                 MAIN_WINDOW_TITLE,
@@ -247,6 +274,9 @@ pub(crate) fn schedule_auto_place_window(
                 keep_above,
             ) {
                 eprintln!("[overlay] auto_place_on_window_size skipped: {err}");
+                break;
+            }
+            if PLACEMENT_GEN.load(Ordering::SeqCst) != gen {
                 break;
             }
             apply_click_through(&app, current_click_through(&app));
@@ -541,25 +571,6 @@ pub fn get_overlay_state(state: State<'_, AppState>) -> Result<OverlayStatePaylo
     Ok(guard.clone())
 }
 
-/// Stores and broadcasts updated overlay blocks/style from `main` to `overlay`.
-#[tauri::command]
-pub fn publish_overlay_state(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    payload: OverlayStatePayload,
-) -> Result<(), String> {
-    {
-        let mut guard = state
-            .overlay_state
-            .lock()
-            .map_err(|_| "overlay state lock poisoned".to_string())?;
-        *guard = payload.clone();
-    }
-    app.emit(OVERLAY_STATE_EVENT, payload)
-        .map_err(|err| err.to_string())?;
-    Ok(())
-}
-
 /// Shows or hides the transparent `overlay` window and updates shared visibility state.
 #[tauri::command]
 pub fn set_overlay_visible(
@@ -592,6 +603,8 @@ pub fn set_overlay_visible(
             let _ = window.set_focus();
         }
     } else {
+        cancel_pending_placement();
+        cancel_pending_click_through();
         window.hide().map_err(|err| err.to_string())?;
         apply_click_through(&app, true);
     }
@@ -634,6 +647,7 @@ pub fn set_overlay_click_through(
         guard.clone()
     };
 
+    cancel_pending_click_through();
     apply_click_through(&app, enabled);
     if enabled {
         schedule_reapply_click_through(app.clone());
@@ -728,6 +742,7 @@ pub fn begin_region_select(app: AppHandle, state: State<'_, AppState>) -> Result
     };
 
     window.show().map_err(|err| err.to_string())?;
+    cancel_pending_click_through();
     apply_click_through(&app, false);
     if let Some(rect) = target_rect {
         if state.platform.capabilities.overlay_auto_placement {

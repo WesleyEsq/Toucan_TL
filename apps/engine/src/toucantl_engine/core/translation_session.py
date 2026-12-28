@@ -16,12 +16,10 @@ from toucantl_engine.core.errors import ProviderError
 from toucantl_engine.core.prompt import PROMPT_VERSION
 from toucantl_engine.core.text_cache import BoundedTextCache, normalize_text_key
 from toucantl_engine.core.types import (
-    Clock,
     LanguageCode,
     OcrBlock,
     SeqId,
     SessionId,
-    SystemClock,
 )
 from toucantl_engine.providers import (
     TranslationProvider,
@@ -118,7 +116,7 @@ class TranslationSession:
         on_error: Callable[[SessionId, str, str], None] | None = None,
         on_clear: Callable[[], None] | None = None,
         cache: BoundedTextCache | None = None,
-        clock: Clock | None = None,
+        session_id: SessionId | None = None,
     ) -> None:
         self._provider = provider
         self._config = config
@@ -127,9 +125,8 @@ class TranslationSession:
         self._on_error = on_error
         self._on_clear = on_clear
         self._cache = cache if cache is not None else BoundedTextCache(max_entries=256)
-        self._clock: Clock = clock if clock is not None else SystemClock()
 
-        self._session_id: SessionId = SessionId(1)
+        self._session_id: SessionId = session_id if session_id is not None else SessionId(1)
         self._next_seq_id: int = 0
         self._last_displayed_seq_id: int = 0
         self._last_displayed_fp: str | None = None
@@ -160,11 +157,14 @@ class TranslationSession:
         provider: TranslationProvider | None,
         config: TranslationSessionConfig,
         clear_cache: bool = False,
+        session_id: SessionId | None = None,
     ) -> SessionId:
         """Swap provider/config, bump session generation, and cancel obsolete work."""
         self._provider = provider
         self._config = config
-        self._session_id = SessionId(int(self._session_id) + 1)
+        self._session_id = (
+            session_id if session_id is not None else SessionId(int(self._session_id) + 1)
+        )
         self._last_displayed_seq_id = 0
         self._last_displayed_fp = None
         self._in_flight_fp = None
@@ -172,6 +172,19 @@ class TranslationSession:
         self._pending = None
         if clear_cache:
             self._cache.clear()
+        await self._cancel_active()
+        return self._session_id
+
+    async def invalidate_session(self, session_id: SessionId | None = None) -> SessionId:
+        """Bump session generation and cancel obsolete work while preserving the LRU cache."""
+        self._session_id = (
+            session_id if session_id is not None else SessionId(int(self._session_id) + 1)
+        )
+        self._last_displayed_seq_id = 0
+        self._last_displayed_fp = None
+        self._in_flight_fp = None
+        self._candidate_fp = None
+        self._pending = None
         await self._cancel_active()
         return self._session_id
 
@@ -284,18 +297,26 @@ class TranslationSession:
         if not miss_indices:
             seq_id = self._allocate_seq_id()
             resolved = tuple(hit for hit in cached_hits if hit is not None)
+            self._pending = None
+            if (
+                self._in_flight_task is not None
+                and not self._in_flight_task.done()
+                and self._provider.capabilities.supports_cancellation
+            ):
+                self._in_flight_task.cancel()
             self._last_displayed_seq_id = int(seq_id)
             self._last_displayed_fp = fp
             dev_log("tl", f"cache_hit seq={int(seq_id)} hits={len(block_tuple)} misses=0")
-            self._on_translated(
-                TranslatedBatch(
-                    session_id=self._session_id,
-                    seq_id=seq_id,
-                    blocks=block_tuple,
-                    translated_texts=resolved,
-                    usage=UsageReport(unit=UsageUnit.UNAVAILABLE, amount=0, cache_hit=True),
+            with contextlib.suppress(Exception):
+                self._on_translated(
+                    TranslatedBatch(
+                        session_id=self._session_id,
+                        seq_id=seq_id,
+                        blocks=block_tuple,
+                        translated_texts=resolved,
+                        usage=UsageReport(unit=UsageUnit.UNAVAILABLE, amount=0, cache_hit=True),
+                    )
                 )
-            )
             return True
 
         seq_id = self._allocate_seq_id()
@@ -393,12 +414,20 @@ class TranslationSession:
                 continue
             except ProviderError as exc:
                 dev_log("tl", f"error seq={int(work.seq_id)} code={exc.code}")
-                if work.session_id == self._session_id and self._on_error is not None:
+                if (
+                    work.session_id == self._session_id
+                    and int(work.seq_id) > self._last_displayed_seq_id
+                    and self._on_error is not None
+                ):
                     self._on_error(work.session_id, exc.code, str(exc))
                 continue
             except Exception as exc:
                 dev_log("tl", f"error seq={int(work.seq_id)} code=provider_error")
-                if work.session_id == self._session_id and self._on_error is not None:
+                if (
+                    work.session_id == self._session_id
+                    and int(work.seq_id) > self._last_displayed_seq_id
+                    and self._on_error is not None
+                ):
                     self._on_error(work.session_id, "provider_error", str(exc))
                 continue
             finally:

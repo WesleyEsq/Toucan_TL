@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -134,6 +135,39 @@ class OpenAiCompatProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.translated_blocks, ("Canteen", "Level: 1"))
         self.assertEqual(result.usage.unit, UsageUnit.TOKENS)
         self.assertEqual(result.usage.amount, 24)
+
+    async def test_single_line_mode_cancels_sibling_tasks_on_failure(self) -> None:
+        sibling_cancelled = False
+        sibling_started = asyncio.Event()
+
+        async def fake_post(
+            _url: str, _headers: dict[str, str], body: dict[str, Any], _timeout: float
+        ) -> tuple[int, str]:
+            nonlocal sibling_cancelled
+            prompt = body["messages"][0]["content"]
+            if prompt.endswith("slow"):
+                sibling_started.set()
+                try:
+                    await asyncio.sleep(5.0)
+                except asyncio.CancelledError:
+                    sibling_cancelled = True
+                    raise
+                return 200, '{"choices":[{"message":{"content":"ok"}}]}'
+            await sibling_started.wait()
+            return 503, "{}"
+
+        provider = OpenAiCompatProvider(
+            provider_id="builtin_hymt3",
+            base_url="http://127.0.0.1:18089/v1",
+            model="Hy-MT3-1.8B",
+            prompt_style="single_line",
+            max_concurrency=2,
+            post_json=fake_post,
+        )
+        with self.assertRaises(ProviderError) as ctx:
+            await provider.translate(_request("slow", "fail"))
+        self.assertEqual(ctx.exception.code, "upstream_error")
+        self.assertTrue(sibling_cancelled)
 
     async def test_translate_maps_http_errors_to_typed_codes(self) -> None:
         cases = [

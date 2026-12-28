@@ -16,10 +16,14 @@ from typing import Any
 
 from toucantl_engine.core.errors import StorageError
 from toucantl_engine.storage.downloader import (
+    HYMT3_EXPECTED_SHA256,
+    LLAMA_RELEASE_TAG,
     DownloadAsset,
     download_file_verified,
+    download_hymt3_pack,
     extract_llama_archive,
     llama_release_asset_pattern,
+    resolve_llama_release_asset,
 )
 
 
@@ -133,6 +137,27 @@ class DownloaderTest(unittest.IsolatedAsyncioTestCase):
                 "llama-b1234-bin-win-vulkan-x64.zip"
             )
         )
+
+    async def test_pinned_release_assets_have_sha256_digests_and_match_tag(self) -> None:
+        self.assertEqual(len(HYMT3_EXPECTED_SHA256), 64)
+        for platform_name in ("linux", "win32"):
+            for backend in ("cpu", "vulkan"):
+                asset = await resolve_llama_release_asset(
+                    backend,  # type: ignore[arg-type]
+                    platform=platform_name,
+                )
+                self.assertIn(LLAMA_RELEASE_TAG, asset.filename)
+                self.assertIn(LLAMA_RELEASE_TAG, asset.url)
+                self.assertIsNotNone(asset.sha256)
+                assert asset.sha256 is not None
+                self.assertEqual(len(asset.sha256), 64)
+
+    async def test_download_hymt3_pack_respects_pre_set_cancel_event(self) -> None:
+        cancel = asyncio.Event()
+        cancel.set()
+        with self.assertRaises(StorageError) as ctx:
+            await download_hymt3_pack(backend="cpu", cancel_event=cancel)
+        self.assertEqual(ctx.exception.code, "download_cancelled")
 
 
 if __name__ == "__main__":

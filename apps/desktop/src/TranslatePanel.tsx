@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wesley Esquivel
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   DataBoundary,
+  EngineErrorEvent,
   Hymt3DownloadProgress,
   LlamaBackend,
   TranslationConfig,
@@ -13,13 +14,16 @@ import type {
 } from "./types/ipc";
 
 const HYMT3_PROGRESS_EVENT = "hymt3_download_progress";
+const ENGINE_ERROR_EVENT = "engine_error";
 
-const DEFAULT_URLS: Record<"local_openai" | "cloud_byok", string> = {
+type CustomEndpointMode = "local_openai" | "cloud_byok";
+
+const DEFAULT_URLS: Record<CustomEndpointMode, string> = {
   local_openai: "http://127.0.0.1:11434/v1",
   cloud_byok: "https://api.openai.com/v1",
 };
 
-const DEFAULT_MODELS: Record<"local_openai" | "cloud_byok", string> = {
+const DEFAULT_MODELS: Record<CustomEndpointMode, string> = {
   local_openai: "qwen2.5:7b",
   cloud_byok: "gpt-4o-mini",
 };
@@ -57,26 +61,49 @@ interface TranslatePanelProps {
 export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelProps) {
   const [mode, setMode] = useState<TranslationMode>(config?.mode ?? "builtin_hymt3");
   const [llamaBackend, setLlamaBackend] = useState<LlamaBackend>(config?.llama_backend ?? "cpu");
-  const [baseUrl, setBaseUrl] = useState(config?.base_url ?? DEFAULT_URLS.local_openai);
-  const [model, setModel] = useState(config?.model ?? DEFAULT_MODELS.local_openai);
+  const [draftUrls, setDraftUrls] = useState<Record<CustomEndpointMode, string>>(() => ({
+    local_openai:
+      config?.mode === "local_openai" ? config.base_url : DEFAULT_URLS.local_openai,
+    cloud_byok: config?.mode === "cloud_byok" ? config.base_url : DEFAULT_URLS.cloud_byok,
+  }));
+  const [draftModels, setDraftModels] = useState<Record<CustomEndpointMode, string>>(() => ({
+    local_openai:
+      config?.mode === "local_openai" ? config.model : DEFAULT_MODELS.local_openai,
+    cloud_byok: config?.mode === "cloud_byok" ? config.model : DEFAULT_MODELS.cloud_byok,
+  }));
   const [targetLang, setTargetLang] = useState(config?.target_lang ?? "en");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState<Hymt3DownloadProgress | null>(null);
+  const pendingSaveRef = useRef(false);
+
+  const activeEndpointMode: CustomEndpointMode =
+    mode === "cloud_byok" ? "cloud_byok" : "local_openai";
+  const baseUrl = draftUrls[activeEndpointMode];
+  const model = draftModels[activeEndpointMode];
 
   useEffect(() => {
     if (!config) return;
     setMode(config.mode);
     setLlamaBackend(config.llama_backend);
-    setBaseUrl(config.base_url);
-    setModel(config.model);
     setTargetLang(config.target_lang);
+    if (config.mode === "local_openai" || config.mode === "cloud_byok") {
+      const cfgMode = config.mode;
+      setDraftUrls((prev) => ({ ...prev, [cfgMode]: config.base_url }));
+      setDraftModels((prev) => ({ ...prev, [cfgMode]: config.model }));
+    }
+    if (pendingSaveRef.current) {
+      pendingSaveRef.current = false;
+      setSaving(false);
+      setApiKeyInput("");
+      setSavedNotice("Saved");
+    }
   }, [config]);
 
   useEffect(() => {
     let active = true;
-    const unlisten = listen<Hymt3DownloadProgress>(HYMT3_PROGRESS_EVENT, (event) => {
+    const unlistenProgress = listen<Hymt3DownloadProgress>(HYMT3_PROGRESS_EVENT, (event) => {
       if (!active) return;
       setProgress(event.payload);
       if (event.payload.stage === "error" && event.payload.error) {
@@ -86,25 +113,31 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
         setSavedNotice("Downloaded");
       }
     });
+    const unlistenError = listen<EngineErrorEvent>(ENGINE_ERROR_EVENT, () => {
+      if (!active) return;
+      if (pendingSaveRef.current) {
+        pendingSaveRef.current = false;
+        setSaving(false);
+        setSavedNotice(null);
+      }
+    });
     return () => {
       active = false;
-      unlisten.then((fn) => fn()).catch(() => {});
+      unlistenProgress.then((fn) => fn()).catch(() => {});
+      unlistenError.then((fn) => fn()).catch(() => {});
     };
   }, [onError]);
 
   const handleModeChange = (nextMode: TranslationMode) => {
     setMode(nextMode);
     setSavedNotice(null);
-    if (nextMode === "local_openai" || nextMode === "cloud_byok") {
-      setBaseUrl(DEFAULT_URLS[nextMode]);
-      setModel(DEFAULT_MODELS[nextMode]);
-    }
   };
 
   const handleSave = async () => {
     onError(null);
     setSavedNotice(null);
     setSaving(true);
+    pendingSaveRef.current = true;
     try {
       const params: Record<string, unknown> = {
         mode,
@@ -118,12 +151,10 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
         params.api_key = apiKeyInput.trim();
       }
       await invoke("set_translation_config", { params });
-      setApiKeyInput("");
-      setSavedNotice("Saved");
     } catch (err: unknown) {
-      onError(String(err));
-    } finally {
+      pendingSaveRef.current = false;
       setSaving(false);
+      onError(String(err));
     }
   };
 
@@ -158,7 +189,8 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
   };
 
   const isDownloading = (config?.downloading ?? false) || (progress !== null && !progress.done);
-  const installed = config?.hymt3_installed ?? false;
+  const installed =
+    config?.hymt3_installed_backends?.[llamaBackend] ?? config?.hymt3_installed ?? false;
   const pct =
     progress && progress.total_bytes > 0
       ? Math.min(100, Math.round((progress.done_bytes / progress.total_bytes) * 100))
@@ -265,7 +297,10 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
               type="text"
               className="text-input"
               value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDraftUrls((prev) => ({ ...prev, [activeEndpointMode]: next }));
+              }}
               placeholder={DEFAULT_URLS[mode]}
             />
           </div>
@@ -276,7 +311,10 @@ export function TranslatePanel({ config, sourceLang, onError }: TranslatePanelPr
               className="text-input"
               aria-label="Model name"
               value={model}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDraftModels((prev) => ({ ...prev, [activeEndpointMode]: next }));
+              }}
               placeholder={DEFAULT_MODELS[mode]}
             />
             <select

@@ -48,3 +48,7 @@ Thumbs.db
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
+
+# Local-only AI agent context and private planning docs
+AGENTS.md
+.local-docs/

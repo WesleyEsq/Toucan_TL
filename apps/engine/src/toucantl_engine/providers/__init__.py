@@ -63,7 +63,7 @@ class TranslationResult:
 
 
 class TranslationProvider(Protocol):
-    """Unified port for BYOK clouds, local OpenAI-compat servers, MT, Vision, and Gateway."""
+    """Unified port for BYOK cloud APIs and local OpenAI-compatible servers."""
 
     @property
     def capabilities(self) -> ProviderCapabilities: ...
