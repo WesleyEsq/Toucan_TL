@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! Persistent NDJSON stdio protocol types and subprocess supervisor for `toucantl-engine serve`.
 
 pub mod supervisor;

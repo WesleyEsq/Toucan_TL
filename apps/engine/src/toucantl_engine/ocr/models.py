@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Local OCR model directory resolution and SHA-256 integrity checks."""
 
 from __future__ import annotations

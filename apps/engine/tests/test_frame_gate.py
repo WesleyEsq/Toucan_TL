@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline unit tests for thumbnail diffing and universal frame settle gating."""
 
 from __future__ import annotations
@@ -122,7 +125,33 @@ class FrameGateTest(unittest.TestCase):
         thumb_a = compute_thumbnail(frame_a)
         thumb_b = compute_thumbnail(frame_b)
         self.assertLess(thumbnail_diff(thumb_a, thumb_b), 0.01)
-        self.assertGreaterEqual(tiled_change_fraction(thumb_a, thumb_b, 64, 32), 0.06)
+        self.assertGreaterEqual(tiled_change_fraction(thumb_a, thumb_b, w, h), 0.06)
+
+        gate = FrameGate(FrameGateConfig(settle_frames=2))
+        self.assertEqual(gate.evaluate(frame_a), GateAction.PROCESS_OCR)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.WAIT_SETTLING)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.PROCESS_OCR)
+        self.assertEqual(gate.evaluate(frame_b), GateAction.SKIP)
+
+    def test_short_1080p_vn_line_reliably_wakes_gate(self) -> None:
+        # Simulate a short dialogue line (~10 chars, 6px thin horizontal strokes) on 1920x1080.
+        w, h = 1920, 1080
+        base = bytearray(bytes((220, 90, 175)) * (w * h))
+        with_line = bytearray(base)
+        for y in range(835, 875, 10):
+            for row in range(y, y + 6):
+                row_start = row * w
+                for x in range(340, 960, 48):
+                    for col in range(x, x + 20):
+                        idx = (row_start + col) * 3
+                        with_line[idx : idx + 3] = b"\xff\xff\xff"
+
+        frame_a = CaptureFrame(
+            width=w, height=h, format=PixelFormat.RGB8, timestamp_ms=0, data=bytes(base)
+        )
+        frame_b = CaptureFrame(
+            width=w, height=h, format=PixelFormat.RGB8, timestamp_ms=100, data=bytes(with_line)
+        )
 
         gate = FrameGate(FrameGateConfig(settle_frames=2))
         self.assertEqual(gate.evaluate(frame_a), GateAction.PROCESS_OCR)

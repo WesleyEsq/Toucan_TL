@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Deterministic offline tests for TranslationSession ordering, stability, and caching."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """OS-backed secret store adapter (`keyring`) plus in-memory fake for tests."""
 
 from __future__ import annotations

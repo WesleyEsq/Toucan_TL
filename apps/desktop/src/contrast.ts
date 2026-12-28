@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 /** Pure color-contrast and collision-clamped box-layout helpers for In-Place overlays. */
 
 export interface RgbColor {

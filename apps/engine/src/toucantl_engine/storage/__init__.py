@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Local persistence protocols for durable glossaries and OS keyring secrets."""
 
 from __future__ import annotations

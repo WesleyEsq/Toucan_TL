@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Pure tiled thumbnail diffing and bounded settle gating for streaming capture."""
 
 from __future__ import annotations
@@ -18,18 +21,32 @@ class GateAction(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class GateMetrics:
+    """Lightweight diagnostic snapshot from the most recent `FrameGate.evaluate` call."""
+
+    action: GateAction
+    reason: str
+    global_diff: float
+    peak_tile: float
+    still_ticks: int
+    motion_ticks: int
+    thumb_w: int
+    thumb_h: int
+
+
+@dataclass(frozen=True, slots=True)
 class FrameGateConfig:
     """Universal gating thresholds tuned for a 10 FPS capture stream.
 
-    Uses a 64x32 grayscale grid divided into 8x4 local tiles so thin text strokes
-    (even 2-3 new characters inside a static dialogue box) reliably wake OCR up,
+    Uses a 128x72 grayscale grid divided into 16x9 local tiles so even short
+    thin-stroke dialogue lines on full 1080p frames reliably wake OCR up,
     while static frames stay at 0% OCR CPU and animated backgrounds cannot starve OCR.
     """
 
-    thumb_width: int = 64
-    thumb_height: int = 32
-    tile_cols: int = 8
-    tile_rows: int = 4
+    thumb_width: int = 128
+    thumb_height: int = 72
+    tile_cols: int = 16
+    tile_rows: int = 9
     pixel_delta_threshold: int = 18
     tile_change_fraction: float = 0.06
     change_threshold: float = 0.015
@@ -41,8 +58,8 @@ class FrameGateConfig:
 def compute_thumbnail(
     frame: CaptureFrame,
     *,
-    grid_w: int = 64,
-    grid_h: int = 32,
+    grid_w: int = 128,
+    grid_h: int = 72,
 ) -> bytes:
     """Sample a grayscale luma grid directly from raw RGB8/RGBA8/BGRA8 bytes."""
     w, h = frame.width, frame.height
@@ -88,8 +105,8 @@ def tiled_change_fraction(
     width: int,
     height: int,
     *,
-    tile_cols: int = 8,
-    tile_rows: int = 4,
+    tile_cols: int = 16,
+    tile_rows: int = 9,
     pixel_delta: int = 18,
 ) -> float:
     """Return the peak fraction of changed pixels across a tiled grid in [0.0, 1.0].
@@ -138,6 +155,7 @@ class FrameGate:
         self._still_ticks: int = 0
         self._motion_ticks: int = 0
         self._cleared_for_motion: bool = False
+        self.last_metrics: GateMetrics | None = None
 
     @property
     def config(self) -> FrameGateConfig:
@@ -151,11 +169,10 @@ class FrameGate:
         self._still_ticks = 0
         self._motion_ticks = 0
         self._cleared_for_motion = False
+        self.last_metrics = None
 
-    def _has_changed(self, a: bytes, b: bytes, tw: int, th: int) -> tuple[bool, float]:
+    def _measure(self, a: bytes, b: bytes, tw: int, th: int) -> tuple[bool, float, float]:
         global_diff = thumbnail_diff(a, b)
-        if global_diff >= self._config.change_threshold:
-            return True, global_diff
         peak_tile = tiled_change_fraction(
             a,
             b,
@@ -165,7 +182,11 @@ class FrameGate:
             tile_rows=self._config.tile_rows,
             pixel_delta=self._config.pixel_delta_threshold,
         )
-        return peak_tile >= self._config.tile_change_fraction, global_diff
+        changed = (
+            global_diff >= self._config.change_threshold
+            or peak_tile >= self._config.tile_change_fraction
+        )
+        return changed, global_diff, peak_tile
 
     def evaluate(self, frame: CaptureFrame) -> GateAction:
         """Classify an incoming frame without blocking or running OCR."""
@@ -178,22 +199,45 @@ class FrameGate:
         )
 
         if self._last_processed is None or self._prev_seen is None or self._last_dims != (tw, th):
+            reason = "first_frame" if self._last_processed is None else "dims_changed"
             self._last_processed = thumb
             self._prev_seen = thumb
             self._last_dims = (tw, th)
             self._still_ticks = 0
             self._motion_ticks = 0
             self._cleared_for_motion = False
+            self.last_metrics = GateMetrics(
+                action=GateAction.PROCESS_OCR,
+                reason=reason,
+                global_diff=1.0,
+                peak_tile=1.0,
+                still_ticks=0,
+                motion_ticks=0,
+                thumb_w=tw,
+                thumb_h=th,
+            )
             return GateAction.PROCESS_OCR
 
-        changed_processed, global_diff = self._has_changed(thumb, self._last_processed, tw, th)
-        changed_prev, _ = self._has_changed(thumb, self._prev_seen, tw, th)
+        changed_processed, global_diff, peak_tile = self._measure(
+            thumb, self._last_processed, tw, th
+        )
+        changed_prev, _, _ = self._measure(thumb, self._prev_seen, tw, th)
         self._prev_seen = thumb
 
         if not changed_processed:
             self._still_ticks = 0
             self._motion_ticks = 0
             self._cleared_for_motion = False
+            self.last_metrics = GateMetrics(
+                action=GateAction.SKIP,
+                reason="static",
+                global_diff=global_diff,
+                peak_tile=peak_tile,
+                still_ticks=0,
+                motion_ticks=0,
+                thumb_w=tw,
+                thumb_h=th,
+            )
             return GateAction.SKIP
 
         self._motion_ticks += 1
@@ -207,14 +251,46 @@ class FrameGate:
         wait_capped = max_wait > 0 and self._motion_ticks >= max_wait
 
         if settled or wait_capped:
+            still_snap = self._still_ticks
+            motion_snap = self._motion_ticks
             self._last_processed = thumb
             self._still_ticks = 0
             self._motion_ticks = 0
             self._cleared_for_motion = False
+            self.last_metrics = GateMetrics(
+                action=GateAction.PROCESS_OCR,
+                reason="settled" if settled else "wait_capped",
+                global_diff=global_diff,
+                peak_tile=peak_tile,
+                still_ticks=still_snap,
+                motion_ticks=motion_snap,
+                thumb_w=tw,
+                thumb_h=th,
+            )
             return GateAction.PROCESS_OCR
 
         if not self._cleared_for_motion and global_diff >= self._config.scene_clear_threshold:
             self._cleared_for_motion = True
+            self.last_metrics = GateMetrics(
+                action=GateAction.CLEAR_AND_WAIT,
+                reason="scene_clear",
+                global_diff=global_diff,
+                peak_tile=peak_tile,
+                still_ticks=self._still_ticks,
+                motion_ticks=self._motion_ticks,
+                thumb_w=tw,
+                thumb_h=th,
+            )
             return GateAction.CLEAR_AND_WAIT
 
+        self.last_metrics = GateMetrics(
+            action=GateAction.WAIT_SETTLING,
+            reason="settling",
+            global_diff=global_diff,
+            peak_tile=peak_tile,
+            still_ticks=self._still_ticks,
+            motion_ticks=self._motion_ticks,
+            thumb_w=tw,
+            thumb_h=th,
+        )
         return GateAction.WAIT_SETTLING

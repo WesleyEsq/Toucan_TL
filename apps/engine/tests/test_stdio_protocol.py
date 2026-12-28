@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Contract tests for the persistent NDJSON stdio engine loop."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """SHA-256 verified streaming downloader and `llama-server` asset resolution."""
 
 from __future__ import annotations

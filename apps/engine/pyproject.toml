@@ -1,11 +1,12 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "toucantl-engine"
 version = "0.1.0"
 description = "Local-first OCR, detection, and translation engine CLI for ToucanTL"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = []
 

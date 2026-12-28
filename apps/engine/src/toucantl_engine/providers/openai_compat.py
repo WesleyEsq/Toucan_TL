@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """OpenAI-compatible Chat Completions adapter over a single persistent httpx HTTP/2 pool."""
 
 from __future__ import annotations

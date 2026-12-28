@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline unit tests for streaming SHA-256 downloader and safe archive extraction."""
 
 from __future__ import annotations

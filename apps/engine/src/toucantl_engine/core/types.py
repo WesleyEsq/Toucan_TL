@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Core domain types, tagged session state records, and clock protocol."""
 
 from __future__ import annotations

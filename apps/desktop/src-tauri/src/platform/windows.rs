@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! Windows 10/11 OS shell stubs for Win32 overlays and global hotkeys.
 //! Concrete Win32 calls (`WS_EX_TRANSPARENT`, `WDA_EXCLUDEFROMCAPTURE`, `RegisterHotKey`)
 //! are implemented and verified on Windows in Phase 3.

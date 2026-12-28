@@ -19,3 +19,7 @@ Start with the core design documents in `doc/`:
 - [UI Design Direction](doc/9-UI-Design-Direction.md)
 
 Detailed functional and non-functional requirements live in [doc/requirements/0-Overview-and-Scope.md](doc/requirements/0-Overview-and-Scope.md).
+
+## License
+
+ToucanTL is licensed under the [Apache License 2.0](LICENSE) (`Apache-2.0`).

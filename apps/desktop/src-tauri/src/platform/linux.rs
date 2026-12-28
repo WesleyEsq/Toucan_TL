@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! Linux Wayland OS shell adapter with KDE Plasma 6 KWin overlay placement via D-Bus.
 
 use std::fs::{self, OpenOptions};

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Typed domain exceptions mapped to structured error codes at the CLI boundary."""
 
 from __future__ import annotations

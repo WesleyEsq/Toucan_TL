@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! Subprocess supervisor for the persistent `toucantl-engine serve` NDJSON CLI.
 
 use std::io::{BufRead, BufReader, Write};

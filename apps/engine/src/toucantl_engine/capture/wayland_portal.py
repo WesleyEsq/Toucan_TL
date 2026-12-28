@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Linux Wayland ScreenCast capture via `xdg-desktop-portal` + GStreamer `pipewiresrc`."""
 
 from __future__ import annotations

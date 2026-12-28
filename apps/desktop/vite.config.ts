@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 

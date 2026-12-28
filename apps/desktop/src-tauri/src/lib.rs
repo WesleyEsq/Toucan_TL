@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! ToucanTL Tauri v2 desktop shell root.
 //!
 //! Rust owns OS windowing (transparent click-through overlays, capture exclusion),

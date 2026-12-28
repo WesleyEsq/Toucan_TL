@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline async tests for LatestFrameSlot and non-overloading single-worker watch loop."""
 
 from __future__ import annotations

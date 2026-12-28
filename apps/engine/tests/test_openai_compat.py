@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline contract tests for OpenAiCompatProvider and atomic settings persistence."""
 
 from __future__ import annotations

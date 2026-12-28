@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline unit tests for core domain types and session state serialization."""
 
 from __future__ import annotations

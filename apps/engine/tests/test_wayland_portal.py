@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Offline unit tests for PPM P6 self-framing parser used by GStreamer PipeWire capture."""
 
 from __future__ import annotations

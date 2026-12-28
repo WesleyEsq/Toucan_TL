@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Atomic non-secret preferences storage (`settings.json`)."""
 
 from __future__ import annotations

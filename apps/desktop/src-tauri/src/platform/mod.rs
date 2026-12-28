@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! OS shell abstraction layer for overlays and global hotkeys.
 //! All `#[cfg(target_os = ...)]` branching stays inside this module.
 

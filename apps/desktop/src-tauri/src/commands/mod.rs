@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Wesley Esquivel
+
 //! Thin Tauri IPC command handlers for OS shell status and overlay control.
 
 use std::sync::{Arc, Mutex};
@@ -114,13 +117,84 @@ pub struct AppStatusSnapshot {
     pub capabilities: PlatformCapabilities,
 }
 
-/// Applies click-through state directly to the overlay window (no-op if window missing).
-pub(crate) fn apply_click_through(app: &AppHandle, enabled: bool) {
-    if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        if let Err(err) = window.set_ignore_cursor_events(enabled) {
-            eprintln!("[overlay] set_ignore_cursor_events({enabled}) failed: {err}");
+#[cfg(target_os = "linux")]
+fn set_widget_tree_input_region(widget: &gtk::Widget, region: Option<&cairo::Region>) {
+    use gtk::prelude::*;
+
+    widget.input_shape_combine_region(region);
+    if let Some(gdk_win) = widget.window() {
+        if let Some(r) = region {
+            gdk_win.input_shape_combine_region(r, 0, 0);
         }
     }
+    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+        container.foreach(|child| set_widget_tree_input_region(child, region));
+    }
+}
+
+/// Applies click-through state directly to the overlay window (no-op if window missing).
+///
+/// On Linux GTK3/Wayland, `tao` 0.38 only sets a transient 1×1 `GdkWindow` input shape that
+/// GTK resets on configure/resize/focus events. Setting a truly empty `cairo::Region` on the
+/// `GtkWindow` widget tree (plus disabling `accept_focus` when locked) persists across Wayland
+/// configures and prevents the overlay from ever swallowing clicks meant for the game.
+pub(crate) fn apply_click_through(app: &AppHandle, enabled: bool) {
+    let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) else {
+        return;
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    if let Err(err) = window.set_ignore_cursor_events(enabled) {
+        eprintln!("[overlay] set_ignore_cursor_events({enabled}) failed: {err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let app_for_main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
+
+            let Some(win) = app_for_main.get_webview_window(OVERLAY_WINDOW_LABEL) else {
+                return;
+            };
+            if let Ok(gtk_win) = win.gtk_window() {
+                gtk_win.set_accept_focus(!enabled);
+                let root: gtk::Widget = gtk_win.upcast();
+                if enabled {
+                    let empty = cairo::Region::create();
+                    set_widget_tree_input_region(&root, Some(&empty));
+                } else {
+                    set_widget_tree_input_region(&root, None);
+                }
+                if let Some(gdk_win) = root.window() {
+                    if !enabled {
+                        // Reset any prior GdkWindow input mask explicitly when unlocking.
+                        let alloc = root.allocation();
+                        let full = cairo::Region::create_rectangle(&cairo::RectangleInt::new(
+                            0,
+                            0,
+                            alloc.width().max(1),
+                            alloc.height().max(1),
+                        ));
+                        gdk_win.input_shape_combine_region(&full, 0, 0);
+                    }
+                    gdk_win.display().flush();
+                }
+            } else if let Err(err) = win.set_ignore_cursor_events(enabled) {
+                eprintln!("[overlay] set_ignore_cursor_events({enabled}) failed: {err}");
+            }
+        });
+        let _ = window;
+    }
+}
+
+fn schedule_reapply_click_through(app: AppHandle) {
+    thread::spawn(move || {
+        for delay_ms in [50_u64, 180_u64] {
+            thread::sleep(Duration::from_millis(delay_ms));
+            apply_click_through(&app, current_click_through(&app));
+        }
+    });
 }
 
 fn current_click_through(app: &AppHandle) -> bool {
@@ -547,13 +621,9 @@ pub fn set_overlay_click_through(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let window = app
-        .get_webview_window(OVERLAY_WINDOW_LABEL)
-        .ok_or_else(|| "overlay window not found".to_string())?;
-
-    window
-        .set_ignore_cursor_events(enabled)
-        .map_err(|err| err.to_string())?;
+    if app.get_webview_window(OVERLAY_WINDOW_LABEL).is_none() {
+        return Err("overlay window not found".to_string());
+    }
 
     let snapshot = {
         let mut guard = state
@@ -563,6 +633,11 @@ pub fn set_overlay_click_through(
         guard.click_through = enabled;
         guard.clone()
     };
+
+    apply_click_through(&app, enabled);
+    if enabled {
+        schedule_reapply_click_through(app.clone());
+    }
 
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
@@ -680,6 +755,7 @@ pub fn cancel_region_select(app: AppHandle, state: State<'_, AppState>) -> Resul
     };
 
     apply_click_through(&app, true);
+    schedule_reapply_click_through(app.clone());
     app.emit(OVERLAY_STATE_EVENT, snapshot)
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -709,6 +785,7 @@ pub fn set_capture_region(
     };
 
     apply_click_through(&app, true);
+    schedule_reapply_click_through(app.clone());
     state.supervisor.send_command(
         &app,
         "set_crop_region",

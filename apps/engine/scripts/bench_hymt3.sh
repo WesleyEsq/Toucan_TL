@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 # Benchmark `tencent/Hy-MT3-1.8B-GGUF` (Apache 2.0) on CPU using a standalone
 # prebuilt `llama-server` binary inside /tmp (zero system installs, zero PyTorch).
 set -euo pipefail

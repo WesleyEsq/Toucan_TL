@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Drop-never-queue frame slot and single-worker async watch coordinator."""
 
 from __future__ import annotations
@@ -5,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 
+from toucantl_engine.core.devlog import dev_log, is_dev_log_enabled
 from toucantl_engine.core.frame_gate import FrameGate, GateAction
 from toucantl_engine.core.geometry import crop_frame, remap_cropped_rect
 from toucantl_engine.core.types import CaptureFrame, NormalizedRect, OcrBlock
@@ -66,6 +70,16 @@ class WatchCoordinator:
         action = self._gate.evaluate(working)
         if action == GateAction.SKIP or action == GateAction.WAIT_SETTLING:
             return action
+        if is_dev_log_enabled() and self._gate.last_metrics is not None:
+            m = self._gate.last_metrics
+            crop_note = f" (full={frame.width}x{frame.height})" if crop is not None else ""
+            dev_log(
+                "gate",
+                f"{action.value} reason={m.reason} "
+                f"size={working.width}x{working.height}{crop_note} "
+                f"global={m.global_diff:.4f} tile={m.peak_tile:.3f} "
+                f"still={m.still_ticks} motion={m.motion_ticks}",
+            )
         if action == GateAction.CLEAR_AND_WAIT:
             self._on_clear()
             return action

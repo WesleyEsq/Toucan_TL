@@ -1,8 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Engine application service owning warm OCR, provider lifecycle, and watch orchestration."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from toucantl_engine import __version__
+from toucantl_engine.core.devlog import dev_log
 from toucantl_engine.core.errors import EngineError, ProviderError, StorageError
 from toucantl_engine.core.frame_gate import FrameGate, FrameGateConfig
 from toucantl_engine.core.translation_session import (
@@ -121,6 +126,12 @@ class EngineService:
         self._crop_rect: NormalizedRect | None = None
         self._ocr_engine: Any = None
         self._last_ocr_size: list[int] = [0, 0]
+        dev_log(
+            "engine",
+            f"startup pid={os.getpid()} version={__version__} mode={self._settings.mode} "
+            f"src={self._settings.source_lang} dst={self._settings.target_lang} "
+            f"stability_ms={self._settings.stability_ms} backend={self._settings.llama_backend}",
+        )
 
     def status_snapshot(self) -> EngineStatus:
         py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -480,6 +491,14 @@ class EngineService:
             raise EngineError("crop region must be an object or null", code="invalid_crop_rect")
 
         # Immediately invalidate stale boxes and force the next frame to OCR the new region.
+        if self._crop_rect is None:
+            dev_log("engine", "crop cleared (full source)")
+        else:
+            r = self._crop_rect
+            dev_log(
+                "engine",
+                f"crop set x={r.x:.3f} y={r.y:.3f} w={r.width:.3f} h={r.height:.3f}",
+            )
         if self._active_coordinator is not None:
             self._active_coordinator.reset()
         if self._translation_session is not None:
@@ -601,6 +620,11 @@ class EngineService:
             asyncio.create_task(run_stream()),
             asyncio.create_task(run_worker()),
         ]
+        dev_log(
+            "engine",
+            f"watch started session={int(self._session_id)} lang={language.value} "
+            f"fps={fps} mode={self._settings.mode}",
+        )
         return {"started": True, "session_id": int(self._session_id), "fps": fps}
 
     async def stop_watch(self, *, reason: str) -> dict[str, Any]:
@@ -620,6 +644,7 @@ class EngineService:
         self._watch_stop = None
         self._active_coordinator = None
         if was_active:
+            dev_log("engine", f"watch stopped session={int(self._session_id)} reason={reason}")
             self._emit_event(
                 "overlay_blocks_ready",
                 {

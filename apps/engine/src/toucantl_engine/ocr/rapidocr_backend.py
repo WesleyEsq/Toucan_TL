@@ -1,12 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """RapidOCR (`rapidocr` + `onnxruntime`) adapter for local CJK text detection and recognition."""
 
 from __future__ import annotations
 
 import logging
 import sys
+import time
 from collections.abc import Sequence
 from typing import Any
 
+from toucantl_engine.core.devlog import dev_log, is_dev_log_enabled
 from toucantl_engine.core.errors import OcrError
 from toucantl_engine.core.geometry import (
     infer_orientation,
@@ -128,6 +133,7 @@ class RapidOcrEngine:
 
     def recognize_frame(self, frame: CaptureFrame) -> list[OcrBlock]:
         """Run detection + recognition on an in-memory frame and return sorted OcrBlocks."""
+        t0 = time.perf_counter()
         bgr = _frame_to_bgr_array(self._np, frame)
         try:
             output = self._engine(bgr)
@@ -136,8 +142,39 @@ class RapidOcrEngine:
                 f"RapidOCR inference failed: {exc}", code="ocr_inference_failed"
             ) from exc
 
-        blocks = _extract_blocks(output, frame)
-        return postprocess_ocr_blocks(blocks, min_confidence=self._min_confidence, frame=frame)
+        raw_blocks = _extract_blocks(output, frame)
+        merged = postprocess_ocr_blocks(
+            raw_blocks,
+            min_confidence=self._min_confidence,
+            frame=frame,
+            source_lang=self._language.value,
+        )
+        if is_dev_log_enabled():
+            ocr_ms = (time.perf_counter() - t0) * 1000.0
+            aspect = frame.width / frame.height if frame.height > 0 else 0.0
+            dev_log(
+                "ocr",
+                f"lang={self._language.value} size={frame.width}x{frame.height} "
+                f"aspect={aspect:.2f} ocr_ms={ocr_ms:.1f} raw={len(raw_blocks)} -> "
+                f"merged={len(merged)}",
+            )
+            for idx, b in enumerate(raw_blocks):
+                conf = f"{b.confidence:.2f}" if b.confidence is not None else "?"
+                dev_log(
+                    "ocr",
+                    f"  raw[{idx}] conf={conf} "
+                    f"box=({b.bbox.x:.3f},{b.bbox.y:.3f},{b.bbox.width:.3f},{b.bbox.height:.3f}) "
+                    f"text={b.text!r}",
+                )
+            for idx, b in enumerate(merged):
+                conf = f"{b.confidence:.2f}" if b.confidence is not None else "?"
+                dev_log(
+                    "ocr",
+                    f"  out[{idx}] conf={conf} "
+                    f"box=({b.bbox.x:.3f},{b.bbox.y:.3f},{b.bbox.width:.3f},{b.bbox.height:.3f}) "
+                    f"text={b.text!r}",
+                )
+        return merged
 
 
 def _extract_blocks(output: Any, frame: CaptureFrame) -> list[OcrBlock]:

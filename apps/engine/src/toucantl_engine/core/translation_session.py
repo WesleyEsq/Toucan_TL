@@ -1,12 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
 """Bounded async translation session with partial caching and newest-line priority."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from toucantl_engine.core.devlog import dev_log
 from toucantl_engine.core.errors import ProviderError
 from toucantl_engine.core.prompt import PROMPT_VERSION
 from toucantl_engine.core.text_cache import BoundedTextCache, normalize_text_key
@@ -197,12 +202,15 @@ class TranslationSession:
             await self.cancel_all()
             self._last_displayed_fp = None
             if had_overlay and self._on_clear is not None:
+                dev_log("tl", "clear reason=empty_ocr")
                 self._on_clear()
             return False
 
         if not bypass_gates:
             if fp == self._last_displayed_fp:
                 # Transient OCR flicker snapped back to the displayed text — cancel debounce.
+                if self._debounce_task is not None and not self._debounce_task.done():
+                    dev_log("tl", "debounce_cancel reason=flicker_cancelled")
                 self._cancel_debounce()
                 self._candidate_fp = fp
                 return False
@@ -214,6 +222,7 @@ class TranslationSession:
             if self._last_displayed_fp is not None and _texts_significantly_differ(
                 self._last_displayed_fp, fp
             ):
+                dev_log("tl", f"clear reason=new_dialogue blocks={len(block_tuple)}")
                 self._last_displayed_fp = None
                 if self._on_clear is not None:
                     self._on_clear()
@@ -225,6 +234,10 @@ class TranslationSession:
                     and not self._debounce_task.done()
                 ):
                     return False
+                dev_log(
+                    "tl",
+                    f"debounce_start ms={self._config.stability_ms} blocks={len(block_tuple)}",
+                )
                 self._schedule_debounce(block_tuple, fp, self._config.stability_ms)
                 return False
 
@@ -273,6 +286,7 @@ class TranslationSession:
             resolved = tuple(hit for hit in cached_hits if hit is not None)
             self._last_displayed_seq_id = int(seq_id)
             self._last_displayed_fp = fp
+            dev_log("tl", f"cache_hit seq={int(seq_id)} hits={len(block_tuple)} misses=0")
             self._on_translated(
                 TranslatedBatch(
                     session_id=self._session_id,
@@ -286,6 +300,12 @@ class TranslationSession:
 
         seq_id = self._allocate_seq_id()
         miss_blocks = tuple(block_tuple[idx] for idx in miss_indices)
+        hits_count = len(block_tuple) - len(miss_blocks)
+        dev_log(
+            "tl",
+            f"dispatch seq={int(seq_id)} provider={self._config.provider_id} "
+            f"hits={hits_count} misses={len(miss_blocks)}",
+        )
         self._pending = _PendingWork(
             session_id=self._session_id,
             seq_id=seq_id,
@@ -359,6 +379,7 @@ class TranslationSession:
             if self._on_translating is not None:
                 self._on_translating(work.session_id, work.seq_id)
 
+            t0 = time.perf_counter()
             task = asyncio.create_task(
                 self._translate_with_retry(
                     provider, config, work.session_id, work.seq_id, work.miss_blocks
@@ -368,12 +389,15 @@ class TranslationSession:
             try:
                 result = await task
             except asyncio.CancelledError:
+                dev_log("tl", f"cancelled seq={int(work.seq_id)}")
                 continue
             except ProviderError as exc:
+                dev_log("tl", f"error seq={int(work.seq_id)} code={exc.code}")
                 if work.session_id == self._session_id and self._on_error is not None:
                     self._on_error(work.session_id, exc.code, str(exc))
                 continue
             except Exception as exc:
+                dev_log("tl", f"error seq={int(work.seq_id)} code=provider_error")
                 if work.session_id == self._session_id and self._on_error is not None:
                     self._on_error(work.session_id, "provider_error", str(exc))
                 continue
@@ -383,6 +407,12 @@ class TranslationSession:
                 if self._in_flight_fp == work.fingerprint:
                     self._in_flight_fp = None
 
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            dev_log(
+                "tl",
+                f"done seq={int(work.seq_id)} ms={elapsed_ms:.1f} "
+                f"blocks={len(result.translated_blocks)}",
+            )
             self._accept_result(result, config, work)
 
     async def _translate_with_retry(
@@ -420,8 +450,10 @@ class TranslationSession:
     ) -> None:
         # Stale-response rejection: drop anything from an old session or older seq_id.
         if result.session_id != self._session_id:
+            dev_log("tl", f"drop_stale seq={int(result.seq_id)} reason=old_session")
             return
         if int(result.seq_id) <= self._last_displayed_seq_id:
+            dev_log("tl", f"drop_stale seq={int(result.seq_id)} reason=old_seq")
             return
         if len(result.translated_blocks) != len(work.miss_blocks):
             if self._on_error is not None:

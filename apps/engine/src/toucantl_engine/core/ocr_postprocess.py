@@ -1,4 +1,7 @@
-"""Pure OCR post-processing: noise filtering, furigana suppression, and block merging."""
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Wesley Esquivel
+
+"""Pure OCR post-processing: noise filtering, script filtering, furigana, and 2D merging."""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from toucantl_engine.core.types import (
 )
 
 _REPEATED_METER_RE = re.compile(r"^[0O〇○□■\-_=|.・]{3,}$")
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _CLOSING_QUOTE_CHARS = ("」", "』", "）", ")")
 _OPENING_QUOTE_CHARS = ("「", "『", "（", "(")
 
@@ -21,13 +25,21 @@ _OPENING_QUOTE_CHARS = ("「", "『", "（", "(")
 def _has_cjk_or_kana(text: str) -> bool:
     for ch in text:
         code = ord(ch)
-        if 0x3040 <= code <= 0x30FF or 0x4E00 <= code <= 0x9FFF:
+        if 0x3040 <= code <= 0x30FF or 0x4E00 <= code <= 0x9FFF or 0xFF65 <= code <= 0xFF9F:
             return True
     return False
 
 
 def _has_kanji(text: str) -> bool:
     return any(0x4E00 <= ord(ch) <= 0x9FFF for ch in text)
+
+
+def _has_hangul(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7AF or 0x1100 <= code <= 0x11FF or 0x3130 <= code <= 0x318F:
+            return True
+    return False
 
 
 def _is_pure_hiragana(text: str) -> bool:
@@ -77,6 +89,39 @@ def filter_noise_blocks(
         if not _has_meaningful_char(text):
             continue
         if _REPEATED_METER_RE.match(text):
+            continue
+        kept.append(block)
+    return kept
+
+
+def filter_by_source_script(
+    blocks: Sequence[OcrBlock],
+    *,
+    source_lang: str,
+) -> list[OcrBlock]:
+    """Drop URLs, bare numbers, single-letter icons, and off-script UI chrome.
+
+    For example, on a `ja` stream, pure-ASCII buttons like `start`, `load`, `Save`,
+    `Auto`, or `System` are omitted so they remain untouched on screen instead of
+    being mistranslated.
+    """
+    lang = source_lang.lower().split("-")[0]
+    kept: list[OcrBlock] = []
+    for block in blocks:
+        text = block.text.strip()
+        if not text:
+            continue
+        if _URL_RE.search(text):
+            continue
+        if len(text) == 1 and text.isascii() and text.isalpha():
+            continue
+        if not any(ch.isalpha() for ch in text):
+            continue
+        if lang == "ja" and not _has_cjk_or_kana(text):
+            continue
+        if lang == "zh" and not _has_kanji(text):
+            continue
+        if lang == "ko" and not _has_hangul(text):
             continue
         kept.append(block)
     return kept
@@ -170,11 +215,16 @@ def _find_furigana_host(
     return None
 
 
-def _merge_block_group(group: Sequence[OcrBlock], separator: str = "") -> OcrBlock:
+def _merge_block_group(
+    group: Sequence[OcrBlock],
+    *,
+    separator: str = "",
+    text_override: str | None = None,
+) -> OcrBlock:
     bbox = _union_rect([b.bbox for b in group])
     confs = [b.confidence for b in group if b.confidence is not None]
     avg_conf = round(sum(confs) / len(confs), 4) if confs else None
-    text = separator.join(b.text for b in group)
+    text = text_override if text_override is not None else separator.join(b.text for b in group)
     return OcrBlock(
         text=text,
         bbox=bbox,
@@ -184,11 +234,40 @@ def _merge_block_group(group: Sequence[OcrBlock], separator: str = "") -> OcrBlo
     )
 
 
-def _merge_horizontal_same_row(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
+def _join_wrapped_lines(lines: Sequence[OcrBlock]) -> str:
+    """Join vertically stacked lines: no space for CJK, space + hyphen repair for Latin/Hangul."""
+    if not lines:
+        return ""
+    if any(_has_cjk_or_kana(line.text) for line in lines):
+        return "".join(line.text for line in lines)
+
+    parts: list[str] = [lines[0].text]
+    for nxt in lines[1:]:
+        prev_text = parts[-1]
+        cur_text = nxt.text
+        if prev_text.endswith("-") and len(prev_text) >= 2 and prev_text[-2].isalpha():
+            stem = re.split(r"\s+", prev_text[:-1])[-1].lower()
+            next_word = re.split(r"[\s.,!?;:\"'()]+", cur_text)[0].lower()
+            # Keep intentional reduplication hyphens (e.g. Indonesian "APA-" + "APA!").
+            if stem and stem == next_word:
+                parts[-1] = prev_text + cur_text
+            else:
+                parts[-1] = prev_text[:-1] + cur_text
+        else:
+            parts.append(cur_text)
+    return " ".join(parts)
+
+
+def _merge_horizontal_same_row(
+    blocks: Sequence[OcrBlock],
+    *,
+    aspect_ratio: float = 1.0,
+) -> list[OcrBlock]:
     if len(blocks) <= 1:
         return list(blocks)
 
-    # Group into visual rows first so slight y-jitter never reverses L->R fragment order.
+    safe_aspect = max(aspect_ratio, 1e-6)
+    # Group into visual rows requiring compatible font height so giant logos never swallow buttons.
     by_y = sorted(blocks, key=lambda b: (b.bbox.y + b.bbox.height / 2.0, b.bbox.x))
     rows: list[list[OcrBlock]] = []
     for block in by_y:
@@ -196,8 +275,12 @@ def _merge_horizontal_same_row(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
         placed = False
         for row in rows:
             ref = row[0].bbox
+            min_h = min(ref.height, block.bbox.height)
+            max_h = max(ref.height, block.bbox.height)
+            if min_h <= 0.0 or max_h / min_h > 1.6:
+                continue
             ref_cy = ref.y + ref.height / 2.0
-            if abs(cy - ref_cy) <= max(ref.height, block.bbox.height) * 0.45:
+            if abs(cy - ref_cy) <= min_h * 0.55:
                 row.append(block)
                 placed = True
                 break
@@ -211,56 +294,106 @@ def _merge_horizontal_same_row(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
         for block in row_ltr[1:]:
             prev = merged_row[-1]
             pb, bb = prev.bbox, block.bbox
-            ref_h = max(pb.height, bb.height)
+            min_h = min(pb.height, bb.height)
+            max_h = max(pb.height, bb.height)
+            if min_h <= 0.0 or max_h / min_h > 1.6:
+                merged_row.append(block)
+                continue
             gap_x = bb.x - (pb.x + pb.width)
-            is_cjk_pair = _has_cjk_or_kana(prev.text) or _has_cjk_or_kana(block.text)
-            max_gap = ref_h * (0.9 if is_cjk_pair else 0.25)
-            if -ref_h * 0.2 <= gap_x <= max_gap:
-                merged_row[-1] = _merge_block_group((prev, block), separator="")
+            # Convert vertical character height into horizontal frame-width units.
+            char_w = min_h / safe_aspect
+            prev_cjk = _has_cjk_or_kana(prev.text)
+            cur_cjk = _has_cjk_or_kana(block.text)
+            if prev_cjk and cur_cjk:
+                max_gap = char_w * 2.5
+                sep = ""
+            elif prev_cjk or cur_cjk:
+                max_gap = char_w * 0.9
+                sep = ""
+            else:
+                max_gap = char_w * 0.55
+                sep = " "
+            overlap_ratio = -gap_x / max(min(pb.width, bb.width), 1e-6) if gap_x < 0.0 else 0.0
+            # Allow padded RapidOCR punctuation polygons to overlap slightly,
+            # while avoiding merging duplicate detections covering the same span.
+            if -char_w * 1.0 <= gap_x <= max_gap and overlap_ratio <= 0.5:
+                merged_row[-1] = _merge_block_group((prev, block), separator=sep)
             else:
                 merged_row.append(block)
         result.extend(merged_row)
     return result
 
 
+def _should_merge_horizontal_pair(a: OcrBlock, b: OcrBlock) -> bool:
+    """Return True when two horizontal lines belong to the same stacked paragraph/speech bubble."""
+    upper, lower = (a, b) if a.bbox.y <= b.bbox.y else (b, a)
+    ub, lb = upper.bbox, lower.bbox
+
+    # Never merge across CJK <-> non-CJK script boundaries (e.g. JP title + Latin button).
+    upper_cjk = _has_cjk_or_kana(upper.text)
+    lower_cjk = _has_cjk_or_kana(lower.text)
+    if upper_cjk != lower_cjk:
+        return False
+
+    if upper.text.endswith(_CLOSING_QUOTE_CHARS) or lower.text.startswith(_OPENING_QUOTE_CHARS):
+        return False
+
+    min_h = min(ub.height, lb.height)
+    max_h = max(ub.height, lb.height)
+    if min_h <= 0.0 or max_h / min_h > 1.45:
+        return False
+
+    gap_y = lb.y - (ub.y + ub.height)
+    h_overlap = _overlap_1d(ub.x, ub.x + ub.width, lb.x, lb.x + lb.width)
+    min_w = min(ub.width, lb.width)
+    if min_w <= 0.0 or h_overlap < 0.45 * min_w:
+        return False
+
+    if upper_cjk:
+        # Keep short stacked Japanese RPG menu labels separate while merging wide VN dialogue lines
+        # (including a short final wrapped line beneath a wide first line).
+        if max(ub.width, lb.width) < 0.25:
+            return False
+        return -0.45 * max_h <= gap_y <= 0.30 * max_h
+
+    # Latin/Hangul comic bubbles are narrow centered/left-aligned columns with tight line spacing.
+    return -0.35 * max_h <= gap_y <= 0.65 * max_h
+
+
 def _merge_horizontal_wrapped_lines(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
-    if len(blocks) <= 1:
+    n = len(blocks)
+    if n <= 1:
         return list(blocks)
 
-    ordered = sorted(blocks, key=lambda b: (b.bbox.y, b.bbox.x))
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(x: int, y: int) -> None:
+        rx, ry = find(x), find(y)
+        if rx != ry:
+            parent[ry] = rx
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _should_merge_horizontal_pair(blocks[i], blocks[j]):
+                union(i, j)
+
+    groups: dict[int, list[OcrBlock]] = {}
+    for idx, block in enumerate(blocks):
+        groups.setdefault(find(idx), []).append(block)
+
     merged: list[OcrBlock] = []
-    for block in ordered:
-        if not merged or block.orientation != TextOrientation.HORIZONTAL:
-            merged.append(block)
+    for group in groups.values():
+        if len(group) == 1:
+            merged.append(group[0])
             continue
-        prev = merged[-1]
-        if prev.orientation != TextOrientation.HORIZONTAL:
-            merged.append(block)
-            continue
-        if not (_has_cjk_or_kana(prev.text) and _has_cjk_or_kana(block.text)):
-            merged.append(block)
-            continue
-        if prev.text.endswith(_CLOSING_QUOTE_CHARS) or block.text.startswith(_OPENING_QUOTE_CHARS):
-            merged.append(block)
-            continue
-        pb, bb = prev.bbox, block.bbox
-        # Only wrap wide dialogue-like lines so short stacked menu labels stay separate.
-        if min(pb.width, bb.width) < 0.25:
-            merged.append(block)
-            continue
-        ref_h = max(pb.height, bb.height)
-        min_h = min(pb.height, bb.height)
-        gap_y = bb.y - (pb.y + pb.height)
-        h_overlap = _overlap_1d(pb.x, pb.x + pb.width, bb.x, bb.x + bb.width)
-        same_size = ref_h / max(min_h, 1e-6) <= 1.45
-        if (
-            same_size
-            and -0.45 * ref_h <= gap_y <= 0.25 * ref_h
-            and h_overlap >= 0.5 * min(pb.width, bb.width)
-        ):
-            merged[-1] = _merge_block_group((prev, block), separator="")
-        else:
-            merged.append(block)
+        ordered = sorted(group, key=lambda b: (b.bbox.y, b.bbox.x))
+        merged.append(_merge_block_group(ordered, text_override=_join_wrapped_lines(ordered)))
     return merged
 
 
@@ -312,12 +445,18 @@ def _merge_vertical_bubbles(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
     return merged
 
 
-def merge_nearby_blocks(blocks: Sequence[OcrBlock]) -> list[OcrBlock]:
-    """Merge split same-row fragments, wrapped dialogue lines, and vertical speech-bubble strips."""
+def merge_nearby_blocks(
+    blocks: Sequence[OcrBlock],
+    *,
+    aspect_ratio: float = 1.0,
+) -> list[OcrBlock]:
+    """Merge split same-row fragments, wrapped dialogue/comic bubbles, and vertical strips."""
     horizontal = [b for b in blocks if b.orientation == TextOrientation.HORIZONTAL]
     vertical = [b for b in blocks if b.orientation == TextOrientation.VERTICAL]
 
-    merged_h = _merge_horizontal_wrapped_lines(_merge_horizontal_same_row(horizontal))
+    merged_h = _merge_horizontal_wrapped_lines(
+        _merge_horizontal_same_row(horizontal, aspect_ratio=aspect_ratio)
+    )
     merged_v = _merge_vertical_bubbles(vertical)
     return sort_blocks_reading_order(merged_h + merged_v)
 
@@ -327,15 +466,19 @@ def postprocess_ocr_blocks(
     *,
     min_confidence: float = 0.60,
     frame: CaptureFrame | None = None,
+    source_lang: str | None = None,
 ) -> list[OcrBlock]:
-    """Run furigana cover-up masking, noise filtering, block merging, and backdrop re-sampling."""
+    """Run furigana cover-up, noise/script filtering, 2D merging, and backdrop re-sampling."""
     # Absorb low-confidence ruby (e.g., tiny 0.45-0.59 hiragana) into kanji host bboxes first.
     pre_ruby = suppress_furigana(
         filter_noise_blocks(blocks, min_confidence=min(min_confidence, 0.40)),
         min_host_confidence=min_confidence,
     )
     cleaned = filter_noise_blocks(pre_ruby, min_confidence=min_confidence)
-    merged = merge_nearby_blocks(cleaned)
+    if source_lang is not None:
+        cleaned = filter_by_source_script(cleaned, source_lang=source_lang)
+    aspect_ratio = (frame.width / frame.height) if (frame is not None and frame.height > 0) else 1.0
+    merged = merge_nearby_blocks(cleaned, aspect_ratio=aspect_ratio)
     if frame is None:
         return merged
 
