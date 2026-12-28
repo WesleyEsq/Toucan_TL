@@ -139,7 +139,7 @@ class TranslationSession:
         self._debounce_task: asyncio.Task[None] | None = None
 
         self._pending: _PendingWork | None = None
-        self._in_flight_task: asyncio.Task[None] | None = None
+        self._in_flight_task: asyncio.Task[TranslationResult] | None = None
         self._worker_task: asyncio.Task[None] | None = None
 
     @property
@@ -350,7 +350,7 @@ class TranslationSession:
             self._worker_task = asyncio.create_task(self._drain_loop())
 
     async def _cancel_active(self) -> None:
-        tasks: list[asyncio.Task[None]] = []
+        tasks: list[asyncio.Task[object]] = []
         if self._debounce_task is not None and not self._debounce_task.done():
             self._debounce_task.cancel()
             tasks.append(self._debounce_task)
